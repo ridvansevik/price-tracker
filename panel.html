@@ -16,6 +16,7 @@
     --bad:#f87171; --bad-bg:#3a1515; --chip:#232831; --shadow:none; }
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
 .bar{max-width:1180px;margin:0 auto;padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
@@ -76,6 +77,29 @@ textarea{min-height:90px;font-size:12.5px}
 .fbtn{display:flex;gap:8px;justify-content:flex-end}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:.2s;pointer-events:none}
 .toast.show{opacity:1}
+.addbox{padding:18px;display:grid;gap:12px}
+.addbox h2{margin:0;font-size:17px}
+.search{display:flex;gap:8px;padding:0}
+.search input{flex:1;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);min-width:0}
+.results{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:50vh;overflow:auto}
+.results li{display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.results li:hover,.results li:focus{border-color:var(--accent);outline:none}
+.results img,.pickhead img{width:44px;height:44px;object-fit:contain;border-radius:6px;background:#fff;flex:none}
+.results .rn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.results .rp{font-weight:650;white-space:nowrap;text-align:right}
+.results .rp small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+.pick{display:grid;gap:12px}
+.pickhead{display:flex;gap:12px;align-items:center}
+.pickhead img{width:64px;height:64px}
+#pName{font:inherit;font-weight:650;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--text)}
+#pName:hover,#pName:focus{border-color:var(--line);background:var(--bg)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{padding:4px 10px;font-size:13px;border-radius:99px}
+details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
+.advin{display:grid;gap:12px;margin-top:12px}
+.linkbtn{border:0;background:none;color:var(--muted);padding:7px 0;text-decoration:underline}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:r .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes r{to{transform:rotate(360deg)}}
 @media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px} }
 </style>
 </head>
@@ -107,6 +131,7 @@ textarea{min-height:90px;font-size:12.5px}
   </div>
   <label>Linkler <span>Her satıra bir link: Akakçe, Epey, Cimri, Hepsiburada ya da mağazanın ürün sayfası (Amazon, Trendyol, MediaMarkt…)</span>
     <textarea name="linkler" required placeholder="https://www.akakce.com/...&#10;https://www.amazon.com.tr/dp/..."></textarea></label>
+  <details class="adv"><summary>Gelişmiş ayarlar <span class="meta">(yanlış ürünler geliyorsa)</span></summary><div class="advin">
   <div class="row">
     <label>Mutlaka geçmeli <span>Başlıkta olmalı, virgülle ayır (model kodu en iyisi)</span><input type="text" name="zorunlu_kelimeler" placeholder="ör. agl07928"></label>
     <label>Geçerse ele <span>Virgülle ayır</span><input type="text" name="haric_kelimeler" placeholder="ör. max, kılıf"></label>
@@ -119,9 +144,31 @@ textarea{min-height:90px;font-size:12.5px}
     <label>Kısa ad <span>Özet satırında görünür</span><input type="text" name="kisa_ad" placeholder="ör. Cam"></label>
     <label class="check" style="align-self:end"><input type="checkbox" name="sadece_distributor"> Sadece distribütör / Türkiye garantili</label>
   </div>
+  </div></details>
   <div id="ferr" class="ferr"></div>
   <div class="fbtn"><button type="button" id="fcancel">Vazgeç</button><button type="submit" class="primary" id="fsave">Kaydet</button></div>
 </form></dialog>
+<dialog id="add"><div class="addbox">
+  <h2>Ürün ekle</h2>
+  <p class="meta" style="margin:0">Ürünün adını yaz ya da herhangi bir sitedeki ürün sayfasının linkini yapıştır.</p>
+  <form id="qf" class="search">
+    <input id="q" type="text" autocomplete="off" placeholder="ör. AirPods Pro 3   ya da   https://www.amazon.com.tr/...">
+    <button type="submit" class="primary" id="qGo">Bul</button>
+  </form>
+  <div id="qMsg" class="ferr"></div>
+  <ul id="results" class="results"></ul>
+  <div id="pick" class="pick" hidden>
+    <div class="pickhead"><img id="pImg" alt=""><div style="min-width:0;flex:1">
+      <input id="pName" type="text" aria-label="Ürün adı">
+      <div class="meta" id="pInfo"></div></div></div>
+    <label>Hangi fiyatın altına inince haber verelim?
+      <span>Boş bırakırsan fiyat her düştüğünde haber veririz.</span>
+      <input id="pTarget" type="number" min="0" step="1" placeholder="ör. 10000"></label>
+    <div class="chips" id="pChips"></div>
+    <div class="fbtn"><button type="button" id="pBack">Geri</button><button type="button" class="primary" id="pAdd">Takibe al</button></div>
+  </div>
+  <div class="fbtn" id="addFoot"><button type="button" class="linkbtn" id="addAdv">Gelişmiş ekleme</button><span class="sp"></span><button type="button" id="addClose">Kapat</button></div>
+</div></dialog>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -257,7 +304,63 @@ $('#frm').addEventListener('submit', async ev => {
   $('#fsave').disabled = false;
 });
 $('#fcancel').onclick = () => $('#dlg').close();
-$('#bAdd').onclick = () => openForm(null);
+$('#bAdd').onclick = openAdd;
+
+// ---- kolay ekleme: ad ya da link -> sonuç seç -> hedef -> takibe al
+let picked = null;
+function openAdd() {
+  picked = null; $('#q').value = ''; $('#qMsg').textContent = ''; $('#results').innerHTML = '';
+  $('#pick').hidden = true; $('#qf').hidden = false; $('#addFoot').hidden = false;
+  $('#add').showModal(); $('#q').focus();
+}
+function showPick(u) {
+  picked = u;
+  $('#results').innerHTML = ''; $('#qf').hidden = true; $('#qMsg').textContent = ''; $('#addFoot').hidden = true;
+  $('#pick').hidden = false;
+  $('#pImg').src = u.resim || ''; $('#pImg').style.visibility = u.resim ? 'visible' : 'hidden';
+  $('#pName').value = u.ad;
+  const src = u.site || 'Akakçe';
+  $('#pInfo').textContent = `Şu an en ucuz ${TL(u.fiyat)} · ${src}` + (u.teklif_sayisi > 1 ? ` (${u.teklif_sayisi} mağaza karşılaştırılıyor)` : '');
+  $('#pTarget').value = '';
+  $('#pChips').innerHTML = [5, 10, 15].map(p => {
+    const v = Math.floor(u.fiyat * (1 - p / 100));
+    return `<button type="button" data-v="${v}">%${p} düşük: ${TL(v)}</button>`;
+  }).join('');
+  $('#pTarget').focus();
+}
+$('#pChips').onclick = ev => { const b = ev.target.closest('[data-v]'); if (b) $('#pTarget').value = b.dataset.v; };
+$('#qf').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const q = $('#q').value.trim(); if (!q) return;
+  $('#qGo').disabled = true; $('#results').innerHTML = ''; $('#qMsg').innerHTML = '<span class="spin"></span><span class="meta">Aranıyor…</span>';
+  try {
+    const r = await api('/api/onizle', {q});
+    $('#qMsg').textContent = '';
+    if (r.tip === 'link') showPick(r.urun);
+    else {
+      window._res = r.sonuclar;
+      $('#results').innerHTML = r.sonuclar.map((u, i) => `<li tabindex="0" data-i="${i}">
+        ${u.resim ? `<img src="${esc(u.resim)}" alt="" loading="lazy">` : ''}
+        <span class="rn">${esc(u.ad)}</span>
+        <span class="rp">${TL(u.fiyat)}<small>${u.teklif_sayisi > 1 ? u.teklif_sayisi + ' mağaza' : 'tek mağaza'}</small></span></li>`).join('');
+    }
+  } catch (e) { $('#qMsg').textContent = e.message; }
+  $('#qGo').disabled = false;
+});
+$('#results').addEventListener('click', ev => { const li = ev.target.closest('li[data-i]'); if (li) showPick(window._res[+li.dataset.i]); });
+$('#results').addEventListener('keydown', ev => { if (ev.key === 'Enter') { const li = ev.target.closest('li[data-i]'); if (li) showPick(window._res[+li.dataset.i]); } });
+$('#pBack').onclick = () => { $('#pick').hidden = true; $('#qf').hidden = false; $('#addFoot').hidden = false; $('#q').focus(); };
+$('#pAdd').onclick = async () => {
+  $('#pAdd').disabled = true;
+  try {
+    await api('/api/urun/ekle', {ad: $('#pName').value.trim() || picked.ad, linkler: [picked.link],
+                                 hedef_fiyat: $('#pTarget').value, fiyat_simdi: picked.fiyat});
+    $('#add').close(); toast('Takibe alındı — ilk fiyatlar birkaç dakika içinde gelir'); refresh();
+  } catch (e) { $('#qMsg').textContent = e.message; }
+  $('#pAdd').disabled = false;
+};
+$('#addClose').onclick = () => $('#add').close();
+$('#addAdv').onclick = () => { $('#add').close(); openForm(null); };
 $('#bNow').onclick = () => act('/api/simdi', {}, 'Kontrol başlatıldı');
 $('#bTest').onclick = () => act('/api/test', {}, 'Test bildirimi gönderildi');
 $('#bRun').onclick = () => data && act(data.takip.calisiyor ? '/api/durdur' : '/api/baslat', {},

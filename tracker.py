@@ -348,6 +348,30 @@ def campaign_note(text):
     return t[:110]
 
 
+def akakce_rows(soup):
+    """Akakçe ürün sayfasındaki stokta teklifler: [{fiyat, satici, baslik, notlar}]."""
+    rows = []
+    for li in soup.select("#PL > li"):
+        pt, pn, v = li.select_one(".pt_v8"), li.select_one(".pn_v8"), li.select_one(".v_v8")
+        if not (pt and pn and v):
+            continue
+        try:
+            price = float(pt.get_text("", strip=True).replace("TL", "").replace(".", "").replace(",", ".").strip())
+        except ValueError:
+            continue
+        stock = li.select_one(".stock_v8")
+        if stock and "tükendi" in stock.get_text().lower():
+            continue
+        img = v.find("img")
+        shop = (img.get("alt") if img else "") or v.get_text(" ", strip=True)
+        sub = v.get_text("", strip=True)
+        seller = f"{shop}/{sub.lstrip('/').strip()}" if sub.startswith("/") else shop
+        note = campaign_note(li.select_one(".vds_v8").get_text(" ", strip=True) if li.select_one(".vds_v8") else "")
+        rows.append({"fiyat": price, "satici": seller, "baslik": pn.get_text(" ", strip=True),
+                     "notlar": [note] if note else []})
+    return rows
+
+
 def scrape_akakce(cfg, state, prods):
     """Akakçe hız sınırı (HTTP 429) koyduğu için en fazla `akakce_min_dk` dakikada bir taranır;
     arada son başarılı sonuçlar (en fazla 60 dk eski) kullanılır. 429 gelirse tarama durur, bekleme başlar.
@@ -383,25 +407,8 @@ def scrape_akakce(cfg, state, prods):
         host_ok(state, "akakce.com")
         fetch_ok(state, url)
         start = len(offers)
-        for li in soup.select("#PL > li"):
-            pt, pn, v = li.select_one(".pt_v8"), li.select_one(".pn_v8"), li.select_one(".v_v8")
-            if not (pt and pn and v):
-                continue
-            try:
-                price = float(pt.get_text("", strip=True).replace("TL", "").replace(".", "").replace(",", ".").strip())
-            except ValueError:
-                continue
-            stock = li.select_one(".stock_v8")
-            if stock and "tükendi" in stock.get_text().lower():
-                continue
-            img = v.find("img")
-            shop = (img.get("alt") if img else "") or v.get_text(" ", strip=True)
-            sub = v.get_text("", strip=True)
-            seller = f"{shop}/{sub.lstrip('/').strip()}" if sub.startswith("/") else shop
-            note = campaign_note(li.select_one(".vds_v8").get_text(" ", strip=True) if li.select_one(".vds_v8") else "")
-            offers.append({"kaynak": "Akakçe", "urun": p["id"], "renk": color, "fiyat": price,
-                           "satici": seller, "baslik": pn.get_text(" ", strip=True), "link": url,
-                           "notlar": [note] if note else []})
+        for r in akakce_rows(soup):
+            offers.append({"kaynak": "Akakçe", "urun": p["id"], "renk": color, "link": url, **r})
         log(f"Akakçe {p.get('kisa_ad') or p['ad']}{cl}: {len(offers) - start} teklif")
         cache[url] = {"t": now, "urun": p["id"], "offers": offers[start:]}
         done.add(url)
@@ -1513,6 +1520,123 @@ def keep_awake(on=True):
         pass
 
 
+# ---------------------------------------------------------------- kolay ekleme: link önizleme ve ürün arama
+def _page_title(soup):
+    h1 = soup.find("h1")
+    name = h1.get_text(" ", strip=True) if h1 else ""
+    if not name:
+        og = soup.find("meta", property="og:title")
+        name = (og.get("content") if og else "") or (soup.title.get_text(strip=True) if soup.title else "")
+    name = re.split(r"\s+[|–]\s+|:\s|\s+-\s+Fiyat", name)[0].strip()
+    return name[:90]
+
+
+def _page_image(soup):
+    og = soup.find("meta", property="og:image")
+    return og.get("content") if og else None
+
+
+def preview_link(url):
+    """Linkteki ürünün adını ve şu anki en düşük fiyatını bulur. Döner: {ad, fiyat, link, kaynak, site, resim}.
+    Fiyat bulunamazsa ValueError."""
+    url = url.strip()
+    if not re.match(r"https?://", url):
+        raise ValueError("Bu bir link değil.")
+    src, host = source_of(url), host_of(url)
+    try:
+        html = fetch(url, ["chrome", "safari17_0"])
+    except BotEngeli:
+        raise ValueError(f"{host} şu an otomatik erişime izin vermiyor; birkaç dakika sonra dene ya da başka sitenin linkini yapıştır.")
+    except Exception:
+        raise ValueError(f"{host} sayfası açılamadı. Linki kontrol et.")
+    soup = BeautifulSoup(html, "html.parser")
+    name, price, count = _page_title(soup), None, 0
+    if src == "akakce":
+        rows = akakce_rows(soup)
+        prices = [r["fiyat"] for r in rows]
+        count = len(rows)
+    elif src == "epey":
+        prices = []
+        for el in soup.select(".fiyatlar a.git .urun_fiyat_sort"):
+            try:
+                prices.append(int(el.get_text(strip=True)) / 100)
+            except ValueError:
+                pass
+        count = len(prices)
+    elif src == "cimri":
+        prices = []
+        for block in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S):
+            try:
+                data = json.loads(block)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and data.get("@type") == "Product":
+                name = data.get("name") or name
+                for o in (data.get("offers") or {}).get("offers", []):
+                    try:
+                        prices.append(float(o["price"]))
+                    except (KeyError, ValueError, TypeError):
+                        pass
+        count = len(prices)
+    elif src == "hepsiburada":
+        rows, _, pname = parse_hepsiburada(html)
+        prices = [r[1] for r in rows or [] if r[2]]
+        name = pname or name
+        count = len(prices)
+    else:
+        r = parse_store_page({}, url, html)
+        prices = [r["efektif"]] if r and r.get("efektif") and r.get("stok") else []
+        if r and not r.get("stok"):
+            raise ValueError(f"Ürün {STORE_NAMES.get(host, host)} sitesinde şu an stokta yok. "
+                             "Yine de izlemek için Akakçe linkini kullanmanı öneririm.")
+        count = len(prices)
+    prices = [x for x in prices if x and x > 0]
+    if not prices:
+        raise ValueError("Bu sayfada ürün fiyatı bulunamadı. Arama/kategori sayfası değil, ürünün kendi sayfasının linkini yapıştır.")
+    price = min(prices)
+    site = {"akakce": "Akakçe", "epey": "Epey", "cimri": "Cimri", "hepsiburada": "Hepsiburada"}.get(
+        src, STORE_NAMES.get(host, host))
+    return {"ad": name or "Ürün", "fiyat": price, "link": url, "kaynak": src, "site": site,
+            "teklif_sayisi": count, "resim": _page_image(soup)}
+
+
+def search_products(q, n=8):
+    """Akakçe'de ürün arar (karşılaştırma sayfası olanlar). Döner: [{ad, fiyat, link, resim, teklif_sayisi}]."""
+    q = (q or "").strip()
+    if len(q) < 2:
+        raise ValueError("Aramak için ürün adı yaz.")
+    try:
+        html = fetch("https://www.akakce.com/arama/?q=" + quote_plus(q), ["chrome", "safari17_0"])
+    except Exception:
+        raise ValueError("Akakçe şu an yanıt vermiyor (yoğunluk olabilir). Biraz sonra dene ya da ürün linkini yapıştır.")
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for li in soup.select("li[data-pr]"):
+        a = li.select_one("a.iC[href]")
+        pn, pt = li.select_one(".pn_v8"), li.select_one(".pt_v9, .pt_v8")
+        if not (a and pn and pt):
+            continue   # tek mağazalı ilanlar: karşılaştırma sayfası yok
+        pm = re.search(r"(\d[\d.]*),(\d\d)", pt.get_text("", strip=True))
+        if not pm:
+            continue
+        price = float(pm.group(1).replace(".", "") + "." + pm.group(2))
+        m = re.search(r"\+(\d+)\s*F", pt.get_text(" ", strip=True))
+        img = li.find("img")
+        href = a["href"]
+        out.append({"ad": pn.get_text(" ", strip=True), "fiyat": price,
+                    "link": href if href.startswith("http") else "https://www.akakce.com" + href,
+                    "resim": img.get("src") if img else None,
+                    "teklif_sayisi": int(m.group(1)) + 1 if m else 1})
+        if len(out) >= n * 2:
+            break
+    out = out[:n * 2]
+    out.sort(key=lambda r: r["teklif_sayisi"] < 2)   # çok mağazalı (karşılaştırmalı) ürünler önce
+    out = out[:n]
+    if not out:
+        raise ValueError("Akakçe'de sonuç bulunamadı. Başka bir adla dene ya da ürün linkini yapıştır.")
+    return out
+
+
 # ---------------------------------------------------------------- ürün yönetimi (komut satırı ve panel ortak)
 LEGACY_KEYS = ("hafizalar", "renkler", "hedef_fiyat", "erken_uyari_fiyat",
                "_aciklama", "_hedef_fiyat_aciklama", "_erken_aciklama")
@@ -1569,6 +1693,18 @@ def add_product(cfg_raw, d):
          "linkler": links, "sadece_distributor": bool(d.get("sadece_distributor"))}
     if (d.get("kisa_ad") or "").strip():
         p["kisa_ad"] = d["kisa_ad"].strip()
+    now_price = _num_or_0(d.get("fiyat_simdi"))
+    if now_price:   # kolay ekleme: aksesuar/hatalı ilanları elemek için makul fiyat aralığı
+        d.setdefault("min_fiyat", round(now_price * 0.5))
+        d.setdefault("max_fiyat", round(now_price * 2))
+        if not d.get("min_fiyat"):
+            d["min_fiyat"] = round(now_price * 0.5)
+        if not d.get("max_fiyat"):
+            d["max_fiyat"] = round(now_price * 2)
+    if not p["hedef_fiyat"]:   # hedef yoksa: her anlamlı düşüşte haber ver
+        p["rekor_dusus_bildirimi"] = True
+        p["min_dusus_tl"] = 0
+        p["min_dusus_yuzde"] = 1
     for k in ("zorunlu_kelimeler", "haric_kelimeler"):
         if _words(d.get(k)):
             p[k] = _words(d.get(k))

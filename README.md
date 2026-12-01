@@ -47,7 +47,16 @@ Panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.bat` konsol penceres
 
 ## Ürün ekleme
 
-En kolay yol komut satırı. Ürünün Epey, Cimri, Akakçe, Hepsiburada ya da mağaza sayfası linklerini sona yaz.
+**Panelden (en kolayı):**
+1. **+ Ürün ekle**'ye bas.
+2. Ürünün adını yaz (ör. "AirPods Pro 3") ya da herhangi bir sitedeki ürün sayfasının linkini yapıştır.
+3. Ad yazdıysan çıkan listeden ürünü seç. Panel Akakçe'de arar ve kaç mağazanın karşılaştırıldığını gösterir.
+4. Hedef fiyatı yaz ya da "%10 düşük" gibi bir öneriye tıkla. Boş bırakırsan fiyat her düştüğünde haber verilir.
+5. **Takibe al**'a bas.
+
+Aksesuar ve hatalı ilanları elemek için makul fiyat aralığı otomatik ayarlanır. Yanlış ürünler gelirse kartta **Düzenle → Gelişmiş ayarlar**'dan düzeltebilirsin.
+
+**Komut satırından:** Ürünün Epey, Cimri, Akakçe, Hepsiburada ya da mağaza sayfası linklerini sona yaz.
 Kaynak, linkin sitesinden otomatik anlaşılır.
 
 ```sh

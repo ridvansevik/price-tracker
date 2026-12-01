@@ -189,6 +189,13 @@ class Handler(BaseHTTPRequestHandler):
                 TAKIP.simdi()
             elif path == "/api/test":
                 t.notify(cfg, "🔔 Test bildirimi", "Fiyat paneli çalışıyor.\nBildirimler geliyor.")
+            elif path == "/api/onizle":
+                q = (d.get("q") or "").strip()
+                if q.startswith("http") or "://" in q or q.startswith("www."):
+                    if q.startswith("www."):
+                        q = "https://" + q
+                    return self._send(200, {"tip": "link", "urun": t.preview_link(q)})
+                return self._send(200, {"tip": "arama", "sonuclar": t.search_products(q)})
             elif path == "/api/urun/ekle":
                 p = t.add_product(cfg, d)
                 TAKIP.simdi()
