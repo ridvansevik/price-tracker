@@ -61,6 +61,8 @@ svg.spark{width:100%;height:54px;display:block}
 .offers .p{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .offers a{color:var(--text);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .offers a:hover{text-decoration:underline}
+.offers .x{border:0;background:none;color:var(--muted);padding:0 2px;font-size:13px;line-height:1;opacity:.45}
+.offers li:hover .x,.offers .x:focus{opacity:1} .offers .x:hover{color:var(--bad)}
 .offers .n{color:var(--muted);font-size:12px;display:block;white-space:normal}
 .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
 .switch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;margin-left:auto;white-space:nowrap}
@@ -206,6 +208,8 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
     <label>En düşük makul fiyat <span>Altındaki ilanlar yok sayılır</span><input type="number" name="min_fiyat" min="0" step="1"></label>
     <label>En yüksek makul fiyat <span>Boş = sınırsız</span><input type="number" name="max_fiyat" min="0" step="1"></label>
   </div>
+  <label>Yok sayılan satıcılar <span>Bu satıcıların teklifleri sayılmaz, virgülle ayır (tekliflerdeki ✕ ile de eklenir)</span>
+    <input type="text" name="yasakli_saticilar" placeholder="ör. ucuzcutelefon"></label>
   <div class="row">
     <label>Kısa ad <span>Özet satırında görünür</span><input type="text" name="kisa_ad" placeholder="ör. Cam"></label>
     <label class="check" style="align-self:end"><input type="checkbox" name="sadece_distributor"> Sadece distribütör / Türkiye garantili</label>
@@ -326,7 +330,9 @@ function card(u) {
   }
   const offers = (u.teklifler || []).slice(0, 3).map(o => `<li><span class="p">${TL(o.fiyat)}</span>
       <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}
-      ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a></li>`).join('');
+      ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a>
+      <button class="x" data-act="ignore" data-id="${esc(u.id)}" data-seller="${esc(o.satici)}" title="Bu satıcıyı bu üründe yok say">✕</button></li>`).join('');
+  const imp = u.gecmis_aktarildi && u.gecmis_aktarildi.gun ? `<span class="meta" title="Takipten önceki günler Cimri'nin fiyat geçmişinden alındı">+${u.gecmis_aktarildi.gun} gün Cimri geçmişi</span>` : '';
   const risky = (u.riskli || []).length ? `<details class="risky"><summary>⚠️ ${u.riskli.length} daha ucuz ama riskli teklif (alarmda sayılmadı)</summary>
       ${u.riskli.map(r => `<div>${TL(r.fiyat)} · <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.satici)}</a> — ${esc(r.neden)}</div>`).join('')}</details>` : '';
   const src = Object.entries(u.kaynaklar).map(([k, v]) => `${k} ${v}`).join(', ');
@@ -340,7 +346,7 @@ function card(u) {
     ${u.analiz && u.analiz.sahte ? `<div class="warn">⚠️ ${esc(u.analiz.sahte)}</div>` : ''}
     ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
     ${u.bekle ? `<div class="verdict v-${esc(u.bekle.tavsiye)}">📅 ${esc(u.bekle.metin)}</div>` : ''}
-    <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}</div>
+    <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}${imp}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
     ${risky}
     <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
@@ -435,6 +441,7 @@ function openForm(u) {
     f.ad.value = u.ad; f.hedef_fiyat.value = u.hedef_fiyat || ''; f.erken_uyari_fiyat.value = u.erken_uyari_fiyat || '';
     f.linkler.value = u.linkler.join('\n'); f.zorunlu_kelimeler.value = u.zorunlu_kelimeler.join(', ');
     f.haric_kelimeler.value = u.haric_kelimeler.join(', '); f.min_fiyat.value = u.min_fiyat || '';
+    f.yasakli_saticilar.value = (u.yasakli_saticilar || []).join(', ');
     f.max_fiyat.value = u.max_fiyat || ''; f.kisa_ad.value = u.kisa_ad || ''; f.sadece_distributor.checked = u.sadece_distributor;
   }
   $('#dlg').showModal();
@@ -443,7 +450,7 @@ function openForm(u) {
 $('#frm').addEventListener('submit', async ev => {
   ev.preventDefault();
   const f = ev.target, d = {};
-  for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'min_fiyat', 'max_fiyat', 'kisa_ad'])
+  for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'yasakli_saticilar', 'min_fiyat', 'max_fiyat', 'kisa_ad'])
     d[k] = f[k].value;
   d.sadece_distributor = f.sadece_distributor.checked;
   $('#fsave').disabled = true;
@@ -524,6 +531,8 @@ $('#grid').addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]'); if (!el || el.dataset.act === 'toggle') return;
   const u = data.urunler.find(x => x.id === el.dataset.id);
   if (el.dataset.act === 'edit') openForm(u);
+  if (el.dataset.act === 'ignore' && confirm(`"${el.dataset.seller}" satıcısının teklifleri "${u.ad}" için artık sayılmasın mı?\nDüzenle → Gelişmiş ayarlar'dan geri alabilirsin.`))
+    act('/api/urun/satici_yoksay', {id: u.id, satici: el.dataset.seller}, 'Satıcı yok sayıldı; sonraki kontrolde uygulanır');
   if (el.dataset.act === 'chart') openChart(u);
   if (el.dataset.act === 'unbuy') act('/api/urun/geri_al', {id: u.id}, 'Takip yeniden açıldı');
   if (el.dataset.act === 'buy') {

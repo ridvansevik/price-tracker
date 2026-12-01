@@ -297,8 +297,37 @@ def scrape_epey(cfg, p):
     return offers
 
 
-def scrape_cimri(cfg, p):
+def cimri_history(html):
+    """Cimri ürün sayfasındaki 'Fiyat Analizi' verisi -> {tarih: en düşük fiyat} (son ~90 gün, günlük)."""
+    i = html.find('"priceHistoryTablePrices":')
+    if i < 0:
+        return {}
+    try:
+        arr, _ = json.JSONDecoder().raw_decode(html[html.find("[", i):])
+    except ValueError:
+        return {}
+    out = {}
+    for a in arr if isinstance(arr, list) else []:
+        try:
+            d = datetime.strptime(a["date"], "%d/%m/%Y").date()
+            v = float(a.get("minPrice") or 0)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if v > 0:
+            out[d.isoformat()] = min(v, out.get(d.isoformat(), v))
+    return out
+
+
+def _history_pending(state, pid):
+    """Geçmiş henüz aktarılmadıysa ya da son deneme uyumsuz çıkıp bugün tekrar denenmediyse True."""
+    d = (state.get("_gecmis_aktarildi") or {}).get(pid)
+    return not d or (d.get("durum") == "uyumsuz" and d.get("t") != datetime.now().strftime("%Y-%m-%d"))
+
+
+def scrape_cimri(cfg, p, state=None):
     offers = []
+    want_hist = (state is not None and cfg.get("gecmis_ice_aktar", True)
+                 and _history_pending(state, p["id"]))
     for url in links_of(p, "cimri"):
         color = norm_color(p, re.sub(r".*/en-ucuz-|-fiyatlari.*", "", url) if p.get("renk_esleme") else "")
         try:
@@ -306,6 +335,10 @@ def scrape_cimri(cfg, p):
         except Exception as e:
             log(f"Cimri [{p['id']}] {color} HATA: {e}")
             continue
+        if want_hist:
+            tmp = state.setdefault("_cimri_gecmis", {}).setdefault(p["id"], {})
+            for d, v in cimri_history(html).items():
+                tmp[d] = min(v, tmp.get(d, v))
         n = 0
         for block in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S):
             try:
@@ -1178,7 +1211,7 @@ def migrate_state(cfg, state, prods):
 # ---------------------------------------------------------------- ana kontrol
 def check_product(cfg, state, p, akakce, counts):
     """Bir ürünün bütün kaynaklarını okur, filtreler. Döner: geçerli teklifler."""
-    epey, cimri = scrape_epey(cfg, p), scrape_cimri(cfg, p)
+    epey, cimri = scrape_epey(cfg, p), scrape_cimri(cfg, p, state)
     remember_store_links(cfg, p, state, filter_offers(cfg, p, epey))
     oos = []
     direct = scrape_direct(cfg, p, state, oos) + scrape_hepsiburada(cfg, p, state)
@@ -1222,8 +1255,40 @@ def check_product(cfg, state, p, akakce, counts):
     return offers
 
 
-def load_history(prods):
-    """fiyat_gecmisi.csv -> {urun_id: [(datetime, fiyat), ...]} (eski '256GB' satırları iPhone ürününe eşlenir)."""
+GECMIS_KAYNAK = "Cimri geçmişi"
+
+
+def import_history(cfg, state, p, cur, own_points):
+    """Cimri'den toplanan geçmişi, bu ürünün kendi kaydından önceki günler için fiyat_gecmisi.csv'ye ekler.
+    Cimri'nin bugünkü en düşüğü bizim filtrelenmiş fiyatımızla uyuşmuyorsa (ör. garantisiz ilanlar dahil)
+    eklenmez; yanlış bir geçmiş fiyat yorumlarını bozar."""
+    tmp = (state.get("_cimri_gecmis") or {}).pop(p["id"], None)
+    if not tmp:
+        return
+    done = state.setdefault("_gecmis_aktarildi", {})
+    last = tmp[max(tmp)]
+    if abs(last - cur) > cur * float(cfg.get("gecmis_uyum_yuzde", 3)) / 100:
+        done[p["id"]] = {"durum": "uyumsuz", "t": datetime.now().strftime("%Y-%m-%d")}
+        log(f"[{p['id']}] Cimri fiyat geçmişi içe aktarılmadı: Cimri'nin en düşüğü ({tl(last)}) "
+            f"bizim filtrelenmiş fiyattan ({tl(cur)}) farklı")
+        return
+    first_own = min((t.date() for t, _ in own_points), default=datetime.now().date()).isoformat()
+    rows = sorted((d, v) for d, v in tmp.items() if d < first_own)
+    if rows:
+        new_file = not HISTORY.exists()
+        with HISTORY.open("a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            if new_file:
+                w.writerow(["zaman", "urun", "en_dusuk", "renk", "satici", "kaynak", "teklif_sayisi", "link"])
+            for d, v in rows:
+                w.writerow([f"{d} 12:00", p["id"], f"{v:.2f}", "-", GECMIS_KAYNAK, GECMIS_KAYNAK, 0, ""])
+    done[p["id"]] = {"durum": "tamam", "gun": len(rows), "t": datetime.now().strftime("%Y-%m-%d")}
+    log(f"[{p['id']}] Cimri'den {len(rows)} günlük geçmiş fiyat içe aktarıldı")
+
+
+def load_history(prods, imported=True):
+    """fiyat_gecmisi.csv -> {urun_id: [(datetime, fiyat), ...]} zamana göre sıralı
+    (eski '256GB' satırları iPhone ürününe eşlenir; imported=False: Cimri'den aktarılanlar hariç)."""
     out = {x["id"]: [] for x in prods}
     alias = {x["id"].rsplit("-", 1)[-1].upper(): x["id"] for x in prods if x["id"].startswith("iphone17pro-")}
     if not HISTORY.exists():
@@ -1237,11 +1302,15 @@ def load_history(prods):
         if len(r) < 3:
             continue
         pid = alias.get(r[1], r[1])
+        if not imported and len(r) > 5 and r[5] == GECMIS_KAYNAK:
+            continue
         if pid in out:
             try:
                 out[pid].append((datetime.strptime(r[0], "%Y-%m-%d %H:%M"), float(r[2])))
             except ValueError:
                 pass
+    for v in out.values():
+        v.sort(key=lambda x: x[0])
     return out
 
 
@@ -1613,6 +1682,10 @@ def check_once(cfg):
             continue
         apply_card_campaigns(cfg, offers, state.get("_oto_kampanyalar", []))
         s, sc = evaluate(cfg, state, p, offers, now, hist.get(p["id"]), p["id"] in back)
+        try:
+            import_history(cfg, state, p, min(o["fiyat"] for o in offers), hist.get(p["id"]) or [])
+        except Exception as e:
+            log(f"[{p['id']}] geçmiş aktarımı HATA: {str(e)[:80]}")
         summary.append(s)
         summary_c.append(sc)
         total += len(offers)
@@ -1621,6 +1694,7 @@ def check_once(cfg):
     log(f"{total} geçerli teklif. " + " | ".join(summary),
         colored=f"{total} geçerli teklif. " + " | ".join(summary_c), console=False if KONSOL_SADE else None)
     state.pop("_stoga_girdi", None)
+    state.pop("_cimri_gecmis", None)
     try:
         check_baskets(cfg, state)
     except Exception as e:
@@ -2148,7 +2222,7 @@ def update_product(cfg_raw, pid, d):
         for k, v in d.items():
             if k in ("hedef_fiyat", "erken_uyari_fiyat", "min_fiyat", "max_fiyat"):
                 p[k] = _num_or_0(v)
-            elif k in ("zorunlu_kelimeler", "haric_kelimeler"):
+            elif k in ("zorunlu_kelimeler", "haric_kelimeler", "yasakli_saticilar"):
                 p[k] = _words(v)
             elif k == "linkler":
                 links = v.split() if isinstance(v, str) else v
@@ -2174,7 +2248,7 @@ def mark_bought(cfg_raw, pid, price):
     for p in cfg["urunler"]:
         if p.get("id") != pid:
             continue
-        pts = load_history([p]).get(pid) or []
+        pts = load_history([p], imported=False).get(pid) or []
         first = pts[0][1] if pts else price
         top = max([v for _, v in pts] + [price])
         p["aktif"] = False
@@ -2182,6 +2256,22 @@ def mark_bought(cfg_raw, pid, price):
                        "ilk_fiyat": first, "en_yuksek": top, "tasarruf": round(max(0.0, first - price), 2)}
         save_json(CONFIG, cfg)
         return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def ignore_seller(cfg_raw, pid, seller):
+    """Bu üründe satıcının bütün tekliflerini yok say (yasakli_saticilar listesine ekler)."""
+    seller = (seller or "").strip()
+    if not seller:
+        raise ValueError("Satıcı adı boş.")
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") == pid:
+            lst = p.setdefault("yasakli_saticilar", [])
+            if simple(seller) not in (simple(x) for x in lst):
+                lst.append(seller)
+            save_json(CONFIG, cfg)
+            return p
     raise ValueError(f"'{pid}' bulunamadı.")
 
 

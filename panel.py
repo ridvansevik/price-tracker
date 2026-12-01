@@ -326,6 +326,8 @@ def durum():
             "hedef_fiyat": p.get("hedef_fiyat") or 0, "erken_uyari_fiyat": p.get("erken_uyari_fiyat") or 0,
             "min_fiyat": p.get("min_fiyat") or 0, "max_fiyat": p.get("max_fiyat") or 0,
             "zorunlu_kelimeler": p.get("zorunlu_kelimeler") or [], "haric_kelimeler": p.get("haric_kelimeler") or [],
+            "yasakli_saticilar": p.get("yasakli_saticilar") or [],
+            "gecmis_aktarildi": (state.get("_gecmis_aktarildi") or {}).get(p["id"]),
             "sadece_distributor": bool(t.opt(cfg, p, "sadece_distributor", False)),
             "linkler": p.get("linkler") or [], "kaynaklar": srcs,
             "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
@@ -475,6 +477,8 @@ class Handler(BaseHTTPRequestHandler):
                 t.update_product(cfg, d.pop("id", ""), d)
             elif path == "/api/urun/aldim":
                 t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
+            elif path == "/api/urun/satici_yoksay":
+                t.ignore_seller(cfg, d.get("id", ""), d.get("satici", ""))
             elif path == "/api/urun/geri_al":
                 t.unmark_bought(cfg, d.get("id", ""))
             elif path == "/api/otobaslat":

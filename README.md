@@ -67,6 +67,13 @@ Kayıtlar sayfanın altında.
 
 **Sepet hedefi:** **+ Sepet oluştur** ile birlikte alacağın ürünleri seçip toplam için bir hedef koyarsın (ör. telefon + kılıf + cam). Toplam hedefin altına inince tek bir 🛒 bildirimi gelir; toplam %1'den fazla daha düşerse yeniden gelir. Ürünlerin hepsi aynı mağazada varsa kart, hepsini oradan almanın toplamını ve tek kargo tasarrufunu da gösterir. Satın aldığın ürünler toplama katılmaz.
 
+**Geçmiş fiyatlar baştan dolu gelir:** Ürünün Cimri linki varsa, takibe başlamadan önceki ~90 günün günlük en düşük fiyatları Cimri'den bir kez alınır. Böylece grafik, fiyat yorumu ve "Beklesem mi?" önerisi ilk günden çalışır. Kartta "+59 gün Cimri geçmişi" gibi yazar.
+- Cimri'nin bugünkü en düşüğü bizim filtrelenmiş fiyatımızdan %3'ten fazla farklıysa geçmiş eklenmez; bu durumda Cimri garantisiz ilanları da sayıyordur. Ertesi gün yeniden denenir.
+- "Satın aldım" tasarrufu Cimri'den gelen fiyatlarla değil, takibe başladığın fiyatla hesaplanır.
+- Kapatmak için `"gecmis_ice_aktar": false`.
+
+**Satıcıyı yok say:** Tekliflerin yanındaki ✕ ile bir satıcının o üründeki teklifleri bir sonraki kontrolden itibaren sayılmaz. Yanlış ürün listeleyen ya da güvenmediğin satıcılar için. Listeyi **Düzenle → Gelişmiş ayarlar → Yok sayılan satıcılar** alanından düzenleyebilirsin.
+
 ### Telefondan erişim
 
 Panelin altındaki **📱 Telefondan erişim** kutucuğunu işaretle:
