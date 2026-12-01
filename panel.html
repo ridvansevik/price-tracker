@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fiyat Takibi</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --text:#16181d; --muted:#6b7280; --line:#e5e7eb;
+  --accent:#2563eb; --accent-text:#fff; --good:#15803d; --good-bg:#dcfce7; --warn:#b45309; --warn-bg:#fef3c7;
+  --bad:#b91c1c; --bad-bg:#fee2e2; --chip:#eef2f7; --shadow:0 1px 2px rgba(0,0,0,.05),0 2px 8px rgba(0,0,0,.04);
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f1115; --card:#181b21; --text:#e8eaee; --muted:#9aa3b2; --line:#2a2f38;
+    --accent:#4f8cff; --good:#4ade80; --good-bg:#12301d; --warn:#fbbf24; --warn-bg:#33270b;
+    --bad:#f87171; --bad-bg:#3a1515; --chip:#232831; --shadow:none; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
+.bar{max-width:1180px;margin:0 auto;padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{font-size:17px;margin:0 8px 0 0;font-weight:650}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-weight:600;font-size:13px;background:var(--chip)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.pill.on .dot{background:var(--good)} .pill.busy .dot{background:var(--warn);animation:p 1s infinite} .pill.err .dot{background:var(--bad)}
+@keyframes p{50%{opacity:.3}}
+.meta{color:var(--muted);font-size:13px}
+.sp{flex:1}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--text);padding:7px 12px;border-radius:8px;cursor:pointer}
+button:hover{border-color:var(--muted)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+main{max-width:1180px;margin:0 auto;padding:16px}
+.banner{padding:10px 14px;border-radius:10px;margin-bottom:14px;background:var(--warn-bg);color:var(--warn)}
+.banner.err{background:var(--bad-bg);color:var(--bad)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;min-width:0}
+.card.off{opacity:.55}
+.top{display:flex;gap:8px;align-items:flex-start}
+.name{font-weight:650;font-size:15px;overflow-wrap:anywhere}
+.chip{font-size:12px;background:var(--chip);border-radius:6px;padding:1px 7px;color:var(--muted);white-space:nowrap}
+.price{font-size:28px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.price small{font-size:13px;font-weight:500;color:var(--muted);letter-spacing:0}
+.status{font-size:13px;font-weight:600;padding:3px 8px;border-radius:6px;display:inline-block}
+.s-hit{background:var(--good-bg);color:var(--good)} .s-near{background:var(--warn-bg);color:var(--warn)} .s-far{background:var(--chip);color:var(--muted)}
+.kv{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--muted)}
+.kv b{color:var(--text);font-weight:600}
+svg.spark{width:100%;height:54px;display:block}
+.offers{list-style:none;margin:0;padding:0;font-size:13px;border-top:1px solid var(--line)}
+.offers li{display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.offers li:last-child{border-bottom:0}
+.offers .p{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.offers a{color:var(--text);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.offers a:hover{text-decoration:underline}
+.offers .n{color:var(--muted);font-size:12px;display:block;white-space:normal}
+.actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
+.switch{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;margin-left:auto;white-space:nowrap}
+.switch input{accent-color:var(--accent)}
+.empty{text-align:center;padding:50px 10px;color:var(--muted)}
+details.log{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+details.log summary{padding:10px 14px;cursor:pointer;font-weight:600}
+pre{margin:0;padding:0 14px 14px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto}
+pre .e{color:var(--bad)} pre .b{font-weight:700;color:var(--accent)}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--text);padding:0;width:min(620px,calc(100vw - 32px))}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+form{padding:18px;display:grid;gap:12px}
+form h2{margin:0;font-size:17px}
+label{display:grid;gap:4px;font-size:13px;font-weight:600}
+label span{font-weight:400;color:var(--muted)}
+input[type=text],input[type=number],textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
+textarea{min-height:90px;font-size:12.5px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.check{display:flex;gap:8px;align-items:center;font-weight:500}
+.ferr{color:var(--bad);font-size:13px;min-height:1em}
+.fbtn{display:flex;gap:8px;justify-content:flex-end}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:.2s;pointer-events:none}
+.toast.show{opacity:1}
+@media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px} }
+</style>
+</head>
+<body>
+<header><div class="bar">
+  <h1>Fiyat Takibi</h1>
+  <span id="pill" class="pill"><span class="dot"></span><span id="pillt">…</span></span>
+  <span id="meta" class="meta"></span>
+  <span class="sp"></span>
+  <button id="bNow" title="Beklemeden şimdi bütün ürünleri kontrol et">Şimdi kontrol et</button>
+  <button id="bRun"></button>
+  <button id="bTest" title="Telefona ve bilgisayara test bildirimi gönder">Test bildirimi</button>
+  <button id="bAdd" class="primary">+ Ürün ekle</button>
+</div></header>
+
+<main>
+  <div id="banners"></div>
+  <div id="grid" class="grid"></div>
+  <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
+  <p style="text-align:center;margin-top:18px"><button id="bQuit" class="danger">Paneli ve takibi kapat</button></p>
+</main>
+
+<dialog id="dlg"><form id="frm" method="dialog">
+  <h2 id="ftitle">Ürün ekle</h2>
+  <label>Ürün adı <input type="text" name="ad" required placeholder="ör. Spigen EZ Fit ekran camı"></label>
+  <div class="row">
+    <label>Hedef fiyat (TL) <span>Altına inince acil bildirim</span><input type="number" name="hedef_fiyat" min="0" step="1"></label>
+    <label>Erken uyarı (TL) <span>Tek seferlik "yaklaşıyor"</span><input type="number" name="erken_uyari_fiyat" min="0" step="1"></label>
+  </div>
+  <label>Linkler <span>Her satıra bir link: Akakçe, Epey, Cimri, Hepsiburada ya da mağazanın ürün sayfası (Amazon, Trendyol, MediaMarkt…)</span>
+    <textarea name="linkler" required placeholder="https://www.akakce.com/...&#10;https://www.amazon.com.tr/dp/..."></textarea></label>
+  <div class="row">
+    <label>Mutlaka geçmeli <span>Başlıkta olmalı, virgülle ayır (model kodu en iyisi)</span><input type="text" name="zorunlu_kelimeler" placeholder="ör. agl07928"></label>
+    <label>Geçerse ele <span>Virgülle ayır</span><input type="text" name="haric_kelimeler" placeholder="ör. max, kılıf"></label>
+  </div>
+  <div class="row">
+    <label>En düşük makul fiyat <span>Altındaki ilanlar yok sayılır</span><input type="number" name="min_fiyat" min="0" step="1"></label>
+    <label>En yüksek makul fiyat <span>Boş = sınırsız</span><input type="number" name="max_fiyat" min="0" step="1"></label>
+  </div>
+  <div class="row">
+    <label>Kısa ad <span>Özet satırında görünür</span><input type="text" name="kisa_ad" placeholder="ör. Cam"></label>
+    <label class="check" style="align-self:end"><input type="checkbox" name="sadece_distributor"> Sadece distribütör / Türkiye garantili</label>
+  </div>
+  <div id="ferr" class="ferr"></div>
+  <div class="fbtn"><button type="button" id="fcancel">Vazgeç</button><button type="submit" class="primary" id="fsave">Kaydet</button></div>
+</form></dialog>
+<div id="toast" class="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const nf = new Intl.NumberFormat('tr-TR', {maximumFractionDigits: 2});
+const TL = x => x == null ? '—' : nf.format(x) + ' TL';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let data = null, editing = null;
+
+async function api(path, body) {
+  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Panel': '1'},
+                               body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status));
+  return j;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600); }
+function ago(sec) {
+  sec = Math.round(sec); if (sec < 60) return sec + ' sn';
+  const m = Math.round(sec / 60); return m < 60 ? m + ' dk' : Math.floor(m / 60) + ' sa ' + (m % 60) + ' dk';
+}
+
+function spark(points, target) {
+  if (!points || points.length < 2) return '<div class="meta">Grafik için biraz daha veri birikmeli</div>';
+  const ys = points.map(p => p[1]);
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (target && target >= lo * 0.97) lo = Math.min(lo, target);
+  if (hi - lo < 1) { hi += 1; lo -= 1; }
+  const W = 300, H = 54, pad = 3;
+  const x = i => pad + i * (W - 2 * pad) / (points.length - 1);
+  const y = v => pad + (hi - v) * (H - 2 * pad) / (hi - lo);
+  const d = points.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p[1]).toFixed(1)).join(' ');
+  const tl = target && target >= lo && target <= hi
+    ? `<line x1="0" x2="${W}" y1="${y(target).toFixed(1)}" y2="${y(target).toFixed(1)}" stroke="var(--good)" stroke-dasharray="4 4" stroke-width="1"/>` : '';
+  const first = points[0][0].slice(5, 16), last = points[points.length - 1][0].slice(5, 16);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Fiyat geçmişi">
+    ${tl}<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>
+    <div class="kv" style="justify-content:space-between;font-size:12px"><span>${esc(first)}</span><span>${esc(last)}</span></div>`;
+}
+
+function card(u) {
+  let st = '<span class="status s-far">Henüz fiyat yok</span>';
+  if (u.son != null) {
+    if (u.hedef_fiyat && u.son < u.hedef_fiyat) st = '<span class="status s-hit">✓ Hedefin altında!</span>';
+    else if (u.erken_uyari_fiyat && u.son < u.erken_uyari_fiyat) st = `<span class="status s-near">Hedefe ${TL(u.son - u.hedef_fiyat)} kaldı</span>`;
+    else if (u.hedef_fiyat) st = `<span class="status s-far">Hedefe ${TL(u.son - u.hedef_fiyat)} kaldı</span>`;
+    else st = '<span class="status s-far">Hedef yok</span>';
+  }
+  const offers = (u.teklifler || []).slice(0, 3).map(o => `<li><span class="p">${TL(o.fiyat)}</span>
+      <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}
+      ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a></li>`).join('');
+  const src = Object.entries(u.kaynaklar).map(([k, v]) => `${k} ${v}`).join(', ');
+  return `<div class="card ${u.aktif ? '' : 'off'}">
+    <div class="top"><div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(src)}</div></div>
+      <label class="switch"><input type="checkbox" data-act="toggle" data-id="${esc(u.id)}" ${u.aktif ? 'checked' : ''}> ${u.aktif ? 'Takipte' : 'Kapalı'}</label></div>
+    <div><div class="price">${TL(u.son)} ${u.zaman ? `<small>${esc(u.zaman.slice(11))}</small>` : ''}</div>${st}</div>
+    <div class="kv"><span>Hedef <b>${u.hedef_fiyat ? TL(u.hedef_fiyat) : '—'}</b></span>
+      <span>Erken uyarı <b>${u.erken_uyari_fiyat ? TL(u.erken_uyari_fiyat) : '—'}</b></span>
+      <span>En düşük <b>${TL(u.en_dusuk)}</b>${u.en_dusuk_zaman ? ' (' + esc(u.en_dusuk_zaman.slice(5)) + ')' : ''}</span></div>
+    ${spark(u.gecmis, u.hedef_fiyat)}
+    ${offers ? `<ul class="offers">${offers}</ul>` : ''}
+    <div class="actions"><button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
+      <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
+  </div>`;
+}
+
+function render() {
+  const s = data.takip, now = data.simdi;
+  const pill = $('#pill');
+  pill.className = 'pill ' + (s.kontrol_ediliyor ? 'busy' : s.calisiyor ? (s.hata_sayisi ? 'err' : 'on') : '');
+  $('#pillt').textContent = s.kontrol_ediliyor ? 'Kontrol ediliyor…' : s.calisiyor ? 'Takip çalışıyor' : 'Takip durdu';
+  const m = [];
+  if (s.son_kontrol) m.push('son kontrol ' + ago(now - s.son_kontrol) + ' önce');
+  if (s.calisiyor && s.sonraki && !s.kontrol_ediliyor) m.push('sonraki ' + ago(Math.max(0, s.sonraki - now)) + ' sonra');
+  if (s.hizli) m.push('⚡ ' + s.hizli);
+  $('#meta').textContent = m.join(' · ');
+  $('#bRun').textContent = s.calisiyor ? 'Durdur' : 'Başlat';
+  $('#bNow').disabled = !!s.kontrol_ediliyor;
+  const b = [];
+  if (s.son_hata) b.push(`<div class="banner err">Son hata: ${esc(s.son_hata)}</div>`);
+  $('#banners').innerHTML = b.join('');
+  $('#grid').innerHTML = data.urunler.length ? data.urunler.map(card).join('')
+    : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
+  const pre = $('#log'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+  pre.innerHTML = data.log.map(l => {
+    const cls = /HATA/.test(l) ? 'e' : /BİLDİRİM/.test(l) ? 'b' : '';
+    return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l);
+  }).join('\n');
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/durum', {cache: 'no-store'});
+    data = await r.json();
+    render();
+  } catch (e) {
+    $('#pill').className = 'pill err'; $('#pillt').textContent = 'Panel kapalı';
+    $('#meta').textContent = 'panel.bat ile yeniden aç';
+  }
+}
+
+async function act(path, body, okMsg) {
+  try { await api(path, body); if (okMsg) toast(okMsg); } catch (e) { toast('Hata: ' + e.message); }
+  refresh();
+}
+
+function openForm(u) {
+  editing = u ? u.id : null;
+  const f = $('#frm'); f.reset(); $('#ferr').textContent = '';
+  $('#ftitle').textContent = u ? 'Ürünü düzenle' : 'Ürün ekle';
+  if (u) {
+    f.ad.value = u.ad; f.hedef_fiyat.value = u.hedef_fiyat || ''; f.erken_uyari_fiyat.value = u.erken_uyari_fiyat || '';
+    f.linkler.value = u.linkler.join('\n'); f.zorunlu_kelimeler.value = u.zorunlu_kelimeler.join(', ');
+    f.haric_kelimeler.value = u.haric_kelimeler.join(', '); f.min_fiyat.value = u.min_fiyat || '';
+    f.max_fiyat.value = u.max_fiyat || ''; f.kisa_ad.value = u.kisa_ad || ''; f.sadece_distributor.checked = u.sadece_distributor;
+  }
+  $('#dlg').showModal();
+}
+
+$('#frm').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = ev.target, d = {};
+  for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'min_fiyat', 'max_fiyat', 'kisa_ad'])
+    d[k] = f[k].value;
+  d.sadece_distributor = f.sadece_distributor.checked;
+  $('#fsave').disabled = true;
+  try {
+    if (editing) { d.id = editing; await api('/api/urun/guncelle', d); toast('Kaydedildi'); }
+    else { await api('/api/urun/ekle', d); toast('Eklendi — ilk fiyatlar birkaç dakika içinde gelir'); }
+    $('#dlg').close(); refresh();
+  } catch (e) { $('#ferr').textContent = e.message; }
+  $('#fsave').disabled = false;
+});
+$('#fcancel').onclick = () => $('#dlg').close();
+$('#bAdd').onclick = () => openForm(null);
+$('#bNow').onclick = () => act('/api/simdi', {}, 'Kontrol başlatıldı');
+$('#bTest').onclick = () => act('/api/test', {}, 'Test bildirimi gönderildi');
+$('#bRun').onclick = () => data && act(data.takip.calisiyor ? '/api/durdur' : '/api/baslat', {},
+  data.takip.calisiyor ? 'Takip durduruluyor (süren kontrol bitince)' : 'Takip başlatıldı');
+$('#bQuit').onclick = async () => {
+  if (!confirm('Panel ve fiyat takibi kapansın mı? Bildirim gelmez.')) return;
+  await act('/api/kapat', {}, 'Kapatılıyor');
+};
+$('#grid').addEventListener('click', ev => {
+  const el = ev.target.closest('[data-act]'); if (!el || el.dataset.act === 'toggle') return;
+  const u = data.urunler.find(x => x.id === el.dataset.id);
+  if (el.dataset.act === 'edit') openForm(u);
+  if (el.dataset.act === 'del' && confirm(`"${u.ad}" takipten silinsin mi? Fiyat geçmişi dosyada kalır.`))
+    act('/api/urun/sil', {id: u.id}, 'Silindi');
+});
+$('#grid').addEventListener('change', ev => {
+  const el = ev.target; if (el.dataset.act !== 'toggle') return;
+  act('/api/urun/guncelle', {id: el.dataset.id, aktif: el.checked}, el.checked ? 'Takip açıldı' : 'Takip kapatıldı');
+});
+
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

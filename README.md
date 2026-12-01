@@ -23,8 +23,27 @@ Alarm, sepette indirimi, kuponu ve kart kampanyalarını hesaba katan **ödeyece
 3. `config.json` içinde `bildirim.ntfy_konu` alanını doldur (aşağıya bak) ve ürünlerini ekle.
 4. Bildirimin geldiğini dene: `python tracker.py --test`
 5. Takibi başlat:
-   - Windows: `baslat.bat` dosyasına çift tıkla.
-   - macOS/Linux: `sh baslat.sh`
+   - **Panel (önerilen):** `panel.bat` dosyasına çift tıkla. Tarayıcıda http://127.0.0.1:8765 açılır ve takip başlar. macOS/Linux'ta: `python3 panel.py`
+   - **Konsol:** Windows'ta `baslat.bat`, macOS/Linux'ta `sh baslat.sh`.
+
+Panel ve konsol aynı anda çalışmaz; ikinciyi açarsan "zaten çalışıyor" uyarısı verir.
+
+## Panel
+
+Panelde şunları yapabilirsin:
+- Ürün ekle, düzenle, sil, takibe aç/kapat.
+- Takibi başlat/durdur, "Şimdi kontrol et" ile beklemeden kontrol ettir.
+- Test bildirimi gönder.
+
+Her ürün kartında gördüklerin:
+- Son ve en düşük fiyat.
+- Hedefe kalan tutar.
+- Fiyat geçmişi grafiği.
+- En ucuz 3 teklif, linkleriyle.
+
+Kayıtlar sayfanın altında.
+
+Panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.bat` konsol penceresi açmaz. Kapatmak için paneldeki **Paneli ve takibi kapat** düğmesini kullan. Tarayıcı sekmesini kapatmak takibi durdurmaz.
 
 ## Ürün ekleme
 

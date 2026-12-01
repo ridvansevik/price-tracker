@@ -149,7 +149,7 @@ def log(msg, colored=None, console=None):
             f.write(f"{ts} {msg}\n")
     except OSError:
         pass
-    if console is False:
+    if console is False or sys.stdout is None:   # panel (pythonw) altında konsol yok
         return
     if KONSOL_SADE:
         if console is None:
@@ -1144,6 +1144,10 @@ def evaluate(cfg, state, p, offers, now):
         "en_dusuk": min(o["fiyat"], lowest) if lowest else o["fiyat"],
         "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else prev.get("en_dusuk_zaman"),
         "satici": seller, "link": o["link"], "zaman": now,
+        "teklifler": [{"fiyat": x["fiyat"], "satici": x.get("satici_gercek") or x["satici"],
+                       "renk": x["renk"], "kaynak": x["kaynak"], "link": x["link"],
+                       "notlar": x.get("notlar") or []}
+                      for x in sorted(offers, key=lambda y: y["fiyat"])[:5]],
     }
     if first_run:
         notify(cfg, f"✅ Takip başladı: {p['ad']}",
@@ -1509,9 +1513,13 @@ def keep_awake(on=True):
         pass
 
 
-# ---------------------------------------------------------------- komutlar
+# ---------------------------------------------------------------- ürün yönetimi (komut satırı ve panel ortak)
 LEGACY_KEYS = ("hafizalar", "renkler", "hedef_fiyat", "erken_uyari_fiyat",
                "_aciklama", "_hedef_fiyat_aciklama", "_erken_aciklama")
+URUNLER_ACIKLAMA = ("Her ürün: id, ad, hedef_fiyat, erken_uyari_fiyat, linkler (Epey/Cimri/Akakçe/Hepsiburada "
+                    "veya mağaza ürün sayfası), isteğe bağlı: zorunlu_kelimeler, haric_kelimeler, min_fiyat, "
+                    "max_fiyat, renkler, sadece_distributor, aktif. Ekleme: python tracker.py --ekle \"Ad\" "
+                    "--hedef 1500 LINK ... veya panel.bat")
 
 
 def to_new_config(cfg):
@@ -1525,10 +1533,94 @@ def to_new_config(cfg):
     return new, True
 
 
-URUNLER_ACIKLAMA = ("Her ürün: id, ad, hedef_fiyat, erken_uyari_fiyat, linkler (Epey/Cimri/Akakçe/Hepsiburada "
-                    "veya mağaza ürün sayfası), isteğe bağlı: zorunlu_kelimeler, haric_kelimeler, min_fiyat, "
-                    "max_fiyat, renkler, sadece_distributor, aktif. Ekleme: python tracker.py --ekle \"Ad\" "
-                    "--hedef 1500 LINK ...")
+def _num_or_0(v):
+    if v in (None, ""):
+        return 0
+    return float(str(v).replace(".", "").replace(",", ".")) if isinstance(v, str) else float(v)
+
+
+def _words(v):
+    if isinstance(v, str):
+        v = v.split(",")
+    return [w.strip() for w in v or [] if w and w.strip()]
+
+
+def add_product(cfg_raw, d):
+    """d: ad, linkler, hedef_fiyat, erken_uyari_fiyat, min_fiyat, max_fiyat, zorunlu_kelimeler,
+    haric_kelimeler, sadece_distributor, kisa_ad, id. Hata varsa ValueError."""
+    cfg, _ = to_new_config(cfg_raw)
+    ad = (d.get("ad") or "").strip()
+    if not ad:
+        raise ValueError("Ürün adı boş olamaz.")
+    pid = slug(d.get("id") or ad)
+    if any(p.get("id") == pid for p in cfg["urunler"]):
+        raise ValueError(f"'{pid}' kimlikli ürün zaten var.")
+    links = d.get("linkler") or []
+    if isinstance(links, str):
+        links = links.split()
+    links = [u.strip() for u in links if u.strip()]
+    if not links:
+        raise ValueError("En az bir link gerekli (Epey / Cimri / Akakçe / Hepsiburada / mağaza ürün sayfası).")
+    bad = [u for u in links if not re.match(r"https?://", u)]
+    if bad:
+        raise ValueError(f"Link değil: {bad[0]}")
+    p = {"id": pid, "ad": ad, "aktif": True,
+         "hedef_fiyat": _num_or_0(d.get("hedef_fiyat")), "erken_uyari_fiyat": _num_or_0(d.get("erken_uyari_fiyat")),
+         "linkler": links, "sadece_distributor": bool(d.get("sadece_distributor"))}
+    if (d.get("kisa_ad") or "").strip():
+        p["kisa_ad"] = d["kisa_ad"].strip()
+    for k in ("zorunlu_kelimeler", "haric_kelimeler"):
+        if _words(d.get(k)):
+            p[k] = _words(d.get(k))
+    for k in ("min_fiyat", "max_fiyat"):
+        if _num_or_0(d.get(k)):
+            p[k] = _num_or_0(d.get(k))
+    cfg["urunler"].append(p)
+    save_json(CONFIG, cfg)
+    return p
+
+
+def update_product(cfg_raw, pid, d):
+    """Sadece verilen alanları değiştirir: aktif, hedef_fiyat, erken_uyari_fiyat, ad, kisa_ad, linkler,
+    min_fiyat, max_fiyat, zorunlu_kelimeler, haric_kelimeler, sadece_distributor."""
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") != pid:
+            continue
+        for k, v in d.items():
+            if k in ("hedef_fiyat", "erken_uyari_fiyat", "min_fiyat", "max_fiyat"):
+                p[k] = _num_or_0(v)
+            elif k in ("zorunlu_kelimeler", "haric_kelimeler"):
+                p[k] = _words(v)
+            elif k == "linkler":
+                links = v.split() if isinstance(v, str) else v
+                links = [u.strip() for u in links if u.strip()]
+                if not links:
+                    raise ValueError("En az bir link gerekli.")
+                p[k] = links
+            elif k in ("aktif", "sadece_distributor"):
+                p[k] = bool(v)
+            elif k in ("ad", "kisa_ad"):
+                p[k] = str(v).strip()
+        save_json(CONFIG, cfg)
+        return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def delete_product(cfg_raw, pid):
+    cfg, _ = to_new_config(cfg_raw)
+    before = len(cfg["urunler"])
+    cfg["urunler"] = [p for p in cfg["urunler"] if p.get("id") != pid]
+    if len(cfg["urunler"]) == before:
+        raise ValueError(f"'{pid}' bulunamadı.")
+    save_json(CONFIG, cfg)
+    state = load_json(STATE, {})
+    (state.get("_urun") or {}).pop(pid, None)
+    for store in ("_magaza_linkleri", "_hb_urunler"):
+        st = state.get(store) or {}
+        for u in [u for u, m in st.items() if m.get("urun") == pid]:
+            st.pop(u)
+    save_json(STATE, state)
 
 
 def cmd_list(cfg):
@@ -1549,46 +1641,98 @@ def cmd_list(cfg):
         print("  linkler: " + (", ".join(f"{k} {v}" for k, v in srcs.items()) or "YOK"))
 
 
-def cmd_add(cfg_raw, args):
-    cfg, _ = to_new_config(cfg_raw)
-    pid = slug(args.id or args.ekle)
-    if any(p.get("id") == pid for p in cfg["urunler"]):
-        sys.exit(f"'{pid}' kimlikli ürün zaten var. Farklı --id ver ya da config.json'da düzenle.")
-    if not args.urls:
-        sys.exit("En az bir link ver (Epey / Cimri / Akakçe / Hepsiburada / mağaza ürün sayfası).")
-    bad = [u for u in args.urls if not u.startswith("http")]
-    if bad:
-        sys.exit(f"Link değil: {bad}")
-    p = {"id": pid, "ad": args.ekle, "aktif": True,
-         "hedef_fiyat": args.hedef or 0, "erken_uyari_fiyat": args.erken or 0,
-         "linkler": args.urls}
-    if args.kisa:
-        p["kisa_ad"] = args.kisa
-    if args.kelime:
-        p["zorunlu_kelimeler"] = args.kelime
-    if args.haric:
-        p["haric_kelimeler"] = args.haric
-    if args.min:
-        p["min_fiyat"] = args.min
-    if args.max:
-        p["max_fiyat"] = args.max
-    p["sadece_distributor"] = bool(args.distributor)
-    cfg["urunler"].append(p)
-    save_json(CONFIG, cfg)
-    print(f"Eklendi: {p['ad']} [{pid}] — {len(args.urls)} link. Takip bir sonraki turda başlar.")
-    print("İpucu: yanlış ürünler gelirse --kelime ile zorunlu kelime veya min/max fiyat ekle "
-          "(config.json → zorunlu_kelimeler, min_fiyat).")
+# ---------------------------------------------------------------- sürekli takip döngüsü
+class TekKopya:
+    """Aynı klasörde iki takip aynı anda çalışmasın diye kilit dosyası (süreç kapanınca kilit kendiliğinden kalkar)."""
 
+    def __init__(self):
+        self.f = None
 
-def cmd_toggle(cfg_raw, pid, on):
-    cfg, _ = to_new_config(cfg_raw)
-    for p in cfg["urunler"]:
-        if p.get("id") == pid:
-            p["aktif"] = on
-            save_json(CONFIG, cfg)
-            print(f"{p['ad']}: takip {'açıldı' if on else 'durduruldu'}.")
+    def al(self):
+        path = DATA / "tracker.lock"
+        self.f = open(path, "a+")
+        try:
+            if WINDOWS:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            self.f = None
+            return False
+        return True
+
+    def birak(self):
+        if not self.f:
             return
-    sys.exit(f"'{pid}' bulunamadı. Ürünler: {', '.join(p.get('id', '?') for p in cfg['urunler'])}")
+        try:
+            if WINDOWS:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            self.f.close()
+        except OSError:
+            pass
+        self.f = None
+
+
+def run_loop(stop=None, wake=None, status=None):
+    """Sürekli takip. stop: durdurma olayı, wake: beklemeyi kesip hemen kontrol ettirme olayı,
+    status: panel için durum sözlüğü (güncellenir)."""
+    import threading
+    global KONSOL_SADE
+    stop = stop or threading.Event()
+    wake = wake or threading.Event()
+    status = status if status is not None else {}
+    lock = TekKopya()
+    if not lock.al():
+        raise RuntimeError("Takip zaten başka bir pencerede/panelde çalışıyor (tracker.lock).")
+    keep_awake(True)
+    cfg = load_json(CONFIG, {})
+    names = ", ".join(p["ad"] for p in products(cfg) if p.get("aktif", True))
+    log(f"Sürekli takip başladı: {names} — bilgisayar uykuya geçmeyecek")
+    status.update(calisiyor=True, hata_sayisi=0, son_hata="")
+    fails = 0
+    try:
+        while not stop.is_set():
+            cfg = load_json(CONFIG, cfg)  # çalışırken config değişikliklerini al
+            KONSOL_SADE = bool(cfg.get("konsol_sade", True))
+            status.update(kontrol_ediliyor=True, sonraki=None, kontrol_baslangic=time.time())
+            try:
+                check_once(cfg)
+                if fails >= 3:
+                    notify(cfg, "✅ Takip düzeldi", "Kontroller yeniden başarılı.", oncelik=3)
+                fails = 0
+                status["son_hata"] = ""
+            except Exception as e:
+                fails += 1
+                status["son_hata"] = str(e)[:200]
+                log(f"HATA ({fails}. üst üste):\n" + traceback.format_exc())
+                if fails == 3:
+                    notify(cfg, "⚠️ Fiyat takibi çalışmıyor",
+                           f"3 kontroldür hata alınıyor: {str(e)[:120]}", oncelik=5)
+            status.update(kontrol_ediliyor=False, son_kontrol=time.time(), hata_sayisi=fails)
+            if stop.is_set():
+                break
+            wait, why = next_wait(cfg, load_json(STATE, {}))
+            wait += random.uniform(-15, 15) if why else random.uniform(-30, 30)
+            status.update(sonraki=time.time() + wait, hizli=why)
+            ozet = load_json(STATE, {}).get("_konsol_ozet", "")
+            nxt = f"{C_DIM}· sonraki ~{wait / 60:.0f} dk{C_RESET}" + (f" {C_YELLOW}⚡ {why}{C_RESET}" if why else "")
+            log(f"Sonraki kontrol ~{wait / 60:.0f} dk sonra" + (f" (hızlı mod: {why})" if why else ""),
+                colored=f"Sonraki kontrol ~{wait / 60:.0f} dk sonra"
+                        + (f" {C_YELLOW}(hızlı mod: {why}){C_RESET}" if why else ""),
+                console=(f"{ozet}  {nxt}" if ozet else nxt) if KONSOL_SADE else None)
+            wake.wait(wait)
+            wake.clear()
+    finally:
+        keep_awake(False)
+        lock.birak()
+        status.update(calisiyor=False, kontrol_ediliyor=False, sonraki=None)
+        log("Takip durduruldu.")
 
 
 def main():
@@ -1622,12 +1766,23 @@ def main():
     cfg = load_json(CONFIG, None)
     if cfg is None:
         sys.exit(f"{CONFIG} okunamadı (JSON hatası olabilir).")
-    if args.liste:
-        return cmd_list(cfg)
-    if args.ekle:
-        return cmd_add(cfg, args)
-    if args.kapat or args.ac:
-        return cmd_toggle(cfg, args.kapat or args.ac, bool(args.ac))
+    try:
+        if args.liste:
+            return cmd_list(cfg)
+        if args.ekle:
+            p = add_product(cfg, {"ad": args.ekle, "id": args.id, "kisa_ad": args.kisa, "linkler": args.urls,
+                                  "hedef_fiyat": args.hedef, "erken_uyari_fiyat": args.erken,
+                                  "min_fiyat": args.min, "max_fiyat": args.max,
+                                  "zorunlu_kelimeler": args.kelime, "haric_kelimeler": args.haric,
+                                  "sadece_distributor": args.distributor})
+            print(f"Eklendi: {p['ad']} [{p['id']}] — {len(p['linkler'])} link. Takip bir sonraki turda başlar.")
+            return
+        if args.kapat or args.ac:
+            p = update_product(cfg, args.kapat or args.ac, {"aktif": bool(args.ac)})
+            print(f"{p['ad']}: takip {'açıldı' if p['aktif'] else 'durduruldu'}.")
+            return
+    except ValueError as e:
+        sys.exit(str(e))
     if args.donustur:
         new, changed = to_new_config(cfg)
         if changed:
@@ -1644,38 +1799,12 @@ def main():
     if args.once:
         check_once(cfg)
         return
-    keep_awake(True)
-    names = ", ".join(p["ad"] for p in products(cfg) if p.get("aktif", True))
-    log(f"Sürekli takip başladı: {names} — bilgisayar uykuya geçmeyecek (durdurmak için Ctrl+C)")
-    fails = 0
     try:
-        while True:
-            cfg = load_json(CONFIG, cfg)  # çalışırken config değişikliklerini al
-            KONSOL_SADE = bool(cfg.get("konsol_sade", True))
-            try:
-                check_once(cfg)
-                if fails >= 3:
-                    notify(cfg, "✅ Takip düzeldi", "Kontroller yeniden başarılı.", oncelik=3)
-                fails = 0
-            except Exception as e:
-                fails += 1
-                log(f"HATA ({fails}. üst üste):\n" + traceback.format_exc())
-                if fails == 3:
-                    notify(cfg, "⚠️ Fiyat takibi çalışmıyor",
-                           f"3 kontroldür hata alınıyor: {str(e)[:120]}", oncelik=5)
-            wait, why = next_wait(cfg, load_json(STATE, {}))
-            wait += random.uniform(-15, 15) if why else random.uniform(-30, 30)
-            ozet = load_json(STATE, {}).get("_konsol_ozet", "")
-            nxt = f"{C_DIM}· sonraki ~{wait / 60:.0f} dk{C_RESET}" + (f" {C_YELLOW}⚡ {why}{C_RESET}" if why else "")
-            log(f"Sonraki kontrol ~{wait / 60:.0f} dk sonra" + (f" (hızlı mod: {why})" if why else ""),
-                colored=f"Sonraki kontrol ~{wait / 60:.0f} dk sonra"
-                        + (f" {C_YELLOW}(hızlı mod: {why}){C_RESET}" if why else ""),
-                console=(f"{ozet}  {nxt}" if ozet else nxt) if KONSOL_SADE else None)
-            time.sleep(wait)
+        run_loop()
     except KeyboardInterrupt:
-        log("Takip durduruldu.")
-    finally:
-        keep_awake(False)
+        pass
+    except RuntimeError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":
