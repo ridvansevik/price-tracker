@@ -1,0 +1,139 @@
+# Fiyat Takibi
+
+Türkiye'deki mağaza ve fiyat karşılaştırma sitelerinde istediğin ürünlerin fiyatını izler.
+Hedef fiyatın altına inince telefona ve bilgisayara bildirim gönderir.
+Aynı anda birden fazla ürünü, her birini ayrı hedef fiyatla izler; örneğin telefon, kılıf ve ekran camı.
+
+**Okuduğu kaynaklar:**
+- Epey, Cimri, Akakçe
+- Hepsiburada
+- Mağazaların kendi ürün sayfaları: MediaMarkt, Vatan, Teknosa, Troy, A101, Amazon, Trendyol ve JSON-LD fiyat veren diğer siteler.
+
+Alarm, sepette indirimi, kuponu ve kart kampanyalarını hesaba katan **ödeyeceğin fiyata** bakar.
+
+## Kurulum
+
+1. [Python 3.10+](https://www.python.org/downloads/) kur. Windows'ta kurarken "Add Python to PATH" seçeneğini işaretle.
+2. Windows'ta `kurulum.bat` dosyasına çift tıkla. Paketler kurulur ve `config.json` oluşur.
+   macOS/Linux'ta:
+   ```sh
+   pip install -r requirements.txt
+   cp config.example.json config.json
+   ```
+3. `config.json` içinde `bildirim.ntfy_konu` alanını doldur (aşağıya bak) ve ürünlerini ekle.
+4. Bildirimin geldiğini dene: `python tracker.py --test`
+5. Takibi başlat:
+   - Windows: `baslat.bat` dosyasına çift tıkla.
+   - macOS/Linux: `sh baslat.sh`
+
+## Ürün ekleme
+
+En kolay yol komut satırı. Ürünün Epey, Cimri, Akakçe, Hepsiburada ya da mağaza sayfası linklerini sona yaz.
+Kaynak, linkin sitesinden otomatik anlaşılır.
+
+```sh
+python tracker.py --ekle "Spigen EZ Fit ekran camı" --kisa Cam --hedef 1100 --erken 1250 --min 500 --kelime agl07928 "https://www.akakce.com/ekran-koruyucu/en-ucuz-...-agl07928-fiyati,1810519188.html"
+```
+
+| Seçenek | Anlamı |
+|---|---|
+| `--hedef` | Bu fiyatın altına inince acil, sesli bildirim |
+| `--erken` | Bu fiyatın altına inince tek seferlik "yaklaşıyor" uyarısı |
+| `--min` / `--max` | Bu aralığın dışındaki ilanları yok say (aksesuar veya hatalı ilanları eler) |
+| `--kelime X` | İlan başlığında X mutlaka geçmeli; model kodu girmek en güvenlisi (tekrarlanabilir) |
+| `--haric X` | Başlığında X geçen ilanı ele (ör. `--haric max`) |
+| `--distributor` | Sadece distribütör / Türkiye garantili ilanlar |
+| `--kisa` | Konsolda görünecek kısa ad |
+
+**Diğer komutlar:**
+
+| Komut | Ne yapar |
+|---|---|
+| `python tracker.py --liste` | Ürünleri, son ve en düşük fiyatları gösterir |
+| `python tracker.py --kapat ID` / `--ac ID` | Bir ürünün takibini durdurur / yeniden açar (ör. aldıktan sonra) |
+| `python tracker.py --once` | Tek kontrol yapar ve çıkar |
+| `python tracker.py --donustur` | Eski tek-iPhone config'ini yeni `urunler` biçimine çevirir |
+
+`config.json` çalışırken de değiştirilebilir; değişiklik bir sonraki turda uygulanır.
+
+### Ürün ayarları (`config.json` → `urunler`)
+
+```json
+{
+  "id": "iphone17pro-256gb",
+  "ad": "iPhone 17 Pro 256GB",
+  "kisa_ad": "256GB",
+  "aktif": true,
+  "hedef_fiyat": 100000,
+  "erken_uyari_fiyat": 102000,
+  "min_fiyat": 40000,
+  "max_fiyat": 300000,
+  "zorunlu_kelimeler": ["17 pro"],
+  "haric_kelimeler": ["max"],
+  "renkler": [],
+  "sadece_distributor": true,
+  "linkler": ["https://www.epey.com/...", "https://www.akakce.com/...", "https://www.amazon.com.tr/dp/..."]
+}
+```
+
+İsteğe bağlı ürün ayarları:
+- `renk_esleme`: site renk adlarını tek ada çevirir.
+- `yasakli_saticilar`
+- `garanti_ifadeleri`
+- `apple_zam_alarmi`: Apple Türkiye fiyat listesi değişince uyarır.
+- `rekor_dusus_bildirimi`
+
+Bir ayar üründe yoksa config'in genel ayarı kullanılır.
+
+## Telefona bildirim
+
+**ntfy (en kolay):**
+1. Telefona *ntfy* uygulamasını kur.
+2. Tahmin edilmesi zor bir konu adına abone ol, örneğin `fiyat-x7k2q9`.
+3. Aynı adı `bildirim.ntfy_konu` alanına yaz.
+
+Konu adını kimseyle paylaşma; adı bilen herkes bildirimlerini görebilir.
+
+**Telegram:** @BotFather ile bot oluştur. Token'ı ve kendi chat id'ni `bildirim` altına yaz.
+
+`bildirim.pc_sessiz_saatler` aralığında (ör. 23:00–09:00) bilgisayar ses çıkarmaz. Telefon normal çalar.
+
+## Ne zaman bildirim gelir?
+
+- 🚨 En ucuz uygun teklif hedef fiyatın altına indiğinde. Ürün sayfası tarayıcıda otomatik açılır (`alarmda_linki_ac`).
+- 👀 Erken uyarı fiyatının altına inince, tek seferlik.
+- 💳 Yeni banka/kart kampanyası ya da faizsiz taksit çıkınca.
+- 📈 Apple Türkiye zam yapınca veya dolar 7 günde %3 yükselince. Bu sadece `apple_zam_alarmi` olan ürünler için geçerli.
+- ⚠️ Bir kaynak 3 tur okunamazsa.
+- 🕘 `ozet_saatleri` saatlerinde sessiz günlük özet.
+
+## Efektif fiyat
+
+Alarmın baktığı fiyata şunlar dahil:
+- **Trendyol:** sepette indirim ve kupon fiyatı.
+- **MediaMarkt:** sepette, uygulama ve CLUB fiyatı.
+- **Amazon:** kupon.
+- **Kart kampanyası:** `kartlarim` listesindeki kartların puan kampanyaları fiyattan düşülür.
+
+Kartın listede yoksa kampanya bildirimde sadece ipucu olarak yazar ("Bonus kartla −1.000 TL olurdu").
+
+**Banka kampanyaları:** Maximum, Bonus, World, Axess ve CardFinans kampanya sayfaları 3 saatte bir otomatik taranır (`banka_tarama`). Elle eklemek için `kart_kampanyalari` listesini kullan.
+
+## Hız sınırları ve engeller
+
+Bir site bot kontrolü ya da hız sınırı (HTTP 429) gösterirse o siteye 30 dakika ara verilir. Engel tekrarlanırsa ara en fazla 3 saate kadar uzar. Bu sürede fiyat diğer kaynaklardan gelmeye devam eder.
+
+Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` dakikada bir taranır.
+
+## Dosyalar
+
+| Dosya | İçerik |
+|---|---|
+| `tracker.py` | Program |
+| `config.example.json` | Örnek ayarlar |
+| `config.json` | Senin ayarların; git'e gitmez |
+| `state.json` | Görülen en düşük fiyatlar, öğrenilen mağaza linkleri; silinirse sıfırlanır |
+| `fiyat_gecmisi.csv` | Her turdaki en düşük fiyat; Excel'de açılır |
+| `tracker.log` | Ayrıntılı kayıt |
+
+Takip çalışırken Windows uykuya geçmez; ekran kapanabilir. `baslat.bat`, program çökerse 30 saniye sonra yeniden başlatır.

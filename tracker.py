@@ -1,0 +1,1682 @@
+"""
+Fiyat takipçisi — Türkiye'deki mağaza ve fiyat karşılaştırma sitelerinden çok ürünlü fiyat alarmı.
+
+Kullanım:
+    python tracker.py                         sürekli takip (config'teki aralıkla)
+    python tracker.py --once                  tek kontrol yapar ve çıkar
+    python tracker.py --test                  test bildirimi gönderir
+    python tracker.py --liste                 takip edilen ürünleri ve son fiyatları gösterir
+    python tracker.py --ekle "Ürün adı" --hedef 1500 URL [URL ...]
+                                              yeni ürün ekler (Epey/Cimri/Akakçe/Hepsiburada/mağaza linkleri)
+    python tracker.py --kapat ID / --ac ID    ürünün takibini durdurur / yeniden açar
+    python tracker.py --donustur              eski tek-iPhone config'ini yeni "urunler" biçimine çevirir
+    --klasor KLASÖR                           config/state/log dosyaları için başka klasör kullan
+"""
+import argparse
+import csv
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import traceback
+import webbrowser
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote_plus, unquote
+
+from bs4 import BeautifulSoup
+from curl_cffi import requests
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+ROOT = Path(__file__).resolve().parent
+WINDOWS = sys.platform == "win32"
+
+
+def set_data_dir(d):
+    global DATA, CONFIG, STATE, HISTORY, LOG
+    DATA = Path(d).resolve()
+    CONFIG = DATA / "config.json"
+    STATE = DATA / "state.json"
+    HISTORY = DATA / "fiyat_gecmisi.csv"
+    LOG = DATA / "tracker.log"
+
+
+set_data_dir(os.environ.get("TRACKER_KLASOR") or ROOT)
+
+# ---------------------------------------------------------------- eski (tek iPhone) config desteği
+# Eski config'te "urunler" yoksa iPhone 17 Pro ürünleri bu tanımlardan üretilir (bkz. legacy_products).
+IPHONE_EPEY = {
+    "256GB": "https://www.epey.com/akilli-telefonlar/apple-iphone-17-pro.html",
+    "512GB": "https://www.epey.com/akilli-telefonlar/apple-iphone-17-pro-512gb.html",
+    "1TB": "https://www.epey.com/akilli-telefonlar/apple-iphone-17-pro-1tb.html",
+}
+IPHONE_CIMRI = [
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-abis-fiyatlari,2508499564",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-gumus-fiyatlari,2508499565",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-kozmik-turuncu-fiyatlari,2508500359",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-512gb-abis-fiyatlari,2508500912",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-512gb-gumus-fiyatlari,2508500913",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-512gb-kozmik-turuncu-fiyatlari,2508500917",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-1tb-abis-fiyatlari,2508500920",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-1tb-gumus-fiyatlari,2508500921",
+    "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-1tb-kozmik-turuncu-fiyatlari,2508500922",
+]
+IPHONE_AKAKCE = [
+    "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-abis-fiyati,1182771123.html",
+    "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-gumus-fiyati,1182771170.html",
+    "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-kozmik-turuncu-fiyati,1182771168.html",
+]
+IPHONE_COLORS = {"kozmik-turuncu": "Kozmik Turuncu", "turuncu": "Kozmik Turuncu", "abis": "Abis",
+                 "derin mavi": "Abis", "mavi": "Abis", "lacivert": "Abis", "gumus": "Gümüş", "gümüş": "Gümüş",
+                 "beyaz": "Gümüş", "silver": "Gümüş"}
+
+
+def legacy_products(cfg):
+    """Eski biçim (hafizalar / hedef_fiyat: {"256GB": ...}) -> ürün listesi."""
+    out = []
+    for h in cfg.get("hafizalar") or ["256GB"]:
+        h = h.upper()
+        hl = h.lower()
+        out.append({
+            "id": f"iphone17pro-{h.lower()}",
+            "ad": f"iPhone 17 Pro {h}",
+            "kisa_ad": h,
+            "hedef_fiyat": (cfg.get("hedef_fiyat") or {}).get(h, 0),
+            "erken_uyari_fiyat": (cfg.get("erken_uyari_fiyat") or {}).get(h, 0),
+            "min_fiyat": 40000, "max_fiyat": 300000,
+            "zorunlu_kelimeler": ["17 pro"],
+            "haric_kelimeler": ["max"],
+            "renkler": cfg.get("renkler") or [],
+            "renk_esleme": IPHONE_COLORS,
+            "apple_zam_alarmi": True,
+            "linkler": ([IPHONE_EPEY[h]] if h in IPHONE_EPEY else [])
+                       + [u for u in IPHONE_CIMRI if f"-pro-{hl}-" in u]
+                       + [u for u in IPHONE_AKAKCE
+                          if f"-pro-{hl.replace('gb', '-gb').replace('tb', '-tb')}-" in u],
+        })
+    return out
+
+
+def products(cfg):
+    """Config'teki ürünler (eski biçimse otomatik dönüştürülür)."""
+    ps = cfg.get("urunler")
+    if ps is None:
+        ps = legacy_products(cfg)
+    out = []
+    for p in ps:
+        p = dict(p)
+        p.setdefault("id", slug(p.get("ad", "urun")))
+        p.setdefault("ad", p["id"])
+        out.append(p)
+    return out
+
+
+def opt(cfg, p, key, default=None):
+    """Ürün ayarı varsa onu, yoksa genel ayarı döndürür."""
+    if p is not None and key in p:
+        return p[key]
+    return cfg.get(key, default)
+
+
+# ---------------------------------------------------------------- yardımcılar
+if WINDOWS:
+    os.system("")   # Windows konsolunda ANSI renklerini aç
+
+C_RESET, C_DIM, C_BOLD = "\033[0m", "\033[2m", "\033[1m"
+C_GREEN, C_RED, C_YELLOW, C_CYAN = "\033[92m", "\033[91m", "\033[93m", "\033[96m"
+C_HIT = "\033[1;30;102m"   # yeşil zemin, siyah kalın yazı: hedefin altında
+
+KONSOL_SADE = True   # main() config'ten günceller
+DETAY_RE = re.compile(r"^(Epey |Cimri |Akakçe |Mağaza|Hepsiburada|Banka |Banka kampanyaları|Apple TR|USD/TRY|"
+                      r"Stokta olmayan|Sonraki kontrol|\[)")
+
+
+def log(msg, colored=None, console=None):
+    """Dosyaya her şey yazılır. Konsol sade modda sadece özet, bildirim ve hatalar görünür.
+    colored: konsolda gösterilecek renkli sürüm. console: konsola özel metin (False = gösterme)."""
+    now = datetime.now()
+    ts = f"[{now:%Y-%m-%d %H:%M:%S}]"
+    try:
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{ts} {msg}\n")
+    except OSError:
+        pass
+    if console is False:
+        return
+    if KONSOL_SADE:
+        if console is None:
+            if msg.startswith("BİLDİRİM"):
+                console = "🔔 " + msg.split(": ", 1)[-1].split(" | ")[0]
+            elif "HATA" in msg:
+                console = f"{C_RED}{msg.splitlines()[0][:140]}{C_RESET}"
+            elif DETAY_RE.match(msg):
+                return
+        print(f"{C_DIM}[{now:%H:%M}]{C_RESET} {console or colored or msg}", flush=True)
+    else:
+        print(f"{C_DIM}{ts}{C_RESET} {colored or msg}", flush=True)
+
+
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json(path, data):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def tl(x):
+    return f"{x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " TL"
+
+
+_TR = str.maketrans("çğıİöşüÇĞÖŞÜâ", "cgiiosucgosua")
+
+
+def simple(s):
+    return re.sub(r"[^a-z0-9 ]", "", (s or "").lower().translate(_TR)).strip()
+
+
+def squash(s):
+    return simple(s).replace(" ", "")
+
+
+def slug(s):
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", (s or "").lower().translate(_TR))).strip("-") or "urun"
+
+
+class BotEngeli(RuntimeError):
+    """Site otomatik erişimi engelledi (bot kontrolü sayfası). Aşmaya çalışılmaz; bir süre beklenir."""
+
+
+BOT_RE = re.compile(r"errors/validateCaptcha|api-services-support@amazon\.com|cf-chl-|captcha-delivery\.com")
+
+
+def host_of(url):
+    return re.sub(r"^https?://(www\.)?", "", url).split("/")[0].lower()
+
+
+def fetch(url, impersonations):
+    last = None
+    for imp in impersonations:
+        try:
+            r = requests.get(url, impersonate=imp, timeout=30,
+                             headers={"Accept-Language": "tr-TR,tr;q=0.9"})
+            if r.status_code == 200 and len(r.text) > 10_000:
+                return r.text
+            if BOT_RE.search(r.text[:20_000]):
+                raise BotEngeli(f"{host_of(url)} bot kontrolü sayfası döndürdü")
+            last = f"HTTP {r.status_code}"
+            if r.status_code == 429:   # hız sınırı: biraz bekle
+                time.sleep(random.uniform(20, 35))
+                continue
+        except BotEngeli:
+            raise
+        except Exception as e:
+            last = str(e)
+        time.sleep(1.5)
+    raise RuntimeError(f"{url} alınamadı ({last})")
+
+
+def norm_color(p, raw):
+    """Ürünün renk_esleme tablosuyla rengi sadeleştirir; tablo yoksa kısa metni olduğu gibi bırakır."""
+    r = (raw or "").strip().lower()
+    for k, v in (p.get("renk_esleme") or {}).items():
+        if k.lower() in r:
+            return v
+    raw = (raw or "").strip()
+    return raw if 0 < len(raw) <= 30 else "-"
+
+
+def source_of(url):
+    h = host_of(url)
+    if h.endswith("epey.com"):
+        return "epey"
+    if h.endswith("cimri.com"):
+        return "cimri"
+    if h.endswith("akakce.com"):
+        return "akakce"
+    if h.endswith("hepsiburada.com"):
+        return "hepsiburada"
+    return "magaza"
+
+
+def links_of(p, src):
+    return [u for u in p.get("linkler") or [] if source_of(u) == src]
+
+
+# ---------------------------------------------------------------- kaynaklar
+def scrape_epey(cfg, p):
+    offers = []
+    for url in links_of(p, "epey"):
+        try:
+            html = fetch(url, ["chrome", "safari17_0", "firefox133"])
+        except Exception as e:
+            log(f"Epey [{p['id']}] HATA: {e}")
+            continue
+        soup = BeautifulSoup(html, "html.parser")
+        anchors = soup.select(".fiyatlar a.git")
+        # title = "<Site> <Ürün adı> fiyatı": bütün linklerde ortak olan son kelimeler ürün adıdır
+        titles = [re.sub(r"\s*fiyatı\s*$", "", a.get("title") or "").split() for a in anchors]
+        common = 0
+        if len(titles) >= 2:
+            while all(len(t) > common for t in titles) and len({t[-1 - common] for t in titles}) == 1:
+                common += 1
+        n = 0
+        for a, words in zip(anchors, titles):
+            name_el = a.select_one(".urun_adi")
+            sort_el = a.select_one(".urun_fiyat_sort")
+            if not name_el or not sort_el:
+                continue
+            title = name_el.get_text(" ", strip=True)
+            try:
+                price = int(sort_el.get_text(strip=True)) / 100
+            except ValueError:
+                continue
+            site = " ".join(words[:len(words) - common] if common < len(words) else words[:1]) or "?"
+            color_el = a.select_one(".urun_adi .type")
+            link = unquote(a.get("data-link") or "") or url
+            offers.append({
+                "kaynak": "Epey", "urun": p["id"], "renk": norm_color(p, color_el.get_text() if color_el else ""),
+                "fiyat": price, "satici": site, "baslik": title, "link": link,
+            })
+            n += 1
+        log(f"Epey {p.get('kisa_ad') or p['ad']}: {n} teklif")
+        time.sleep(random.uniform(1, 3))
+    return offers
+
+
+def scrape_cimri(cfg, p):
+    offers = []
+    for url in links_of(p, "cimri"):
+        color = norm_color(p, re.sub(r".*/en-ucuz-|-fiyatlari.*", "", url) if p.get("renk_esleme") else "")
+        try:
+            html = fetch(url, ["safari17_0", "firefox133", "chrome124"])
+        except Exception as e:
+            log(f"Cimri [{p['id']}] {color} HATA: {e}")
+            continue
+        n = 0
+        for block in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S):
+            try:
+                data = json.loads(block)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict) or data.get("@type") != "Product":
+                continue
+            name = data.get("name", "")
+            for o in (data.get("offers") or {}).get("offers", []):
+                if "InStock" not in (o.get("availability") or "InStock"):
+                    continue
+                if "NewCondition" not in (o.get("itemCondition") or "NewCondition"):
+                    continue
+                try:
+                    price = float(o["price"])
+                except (KeyError, ValueError, TypeError):
+                    continue
+                offers.append({
+                    "kaynak": "Cimri", "urun": p["id"], "renk": color, "fiyat": price,
+                    "satici": (o.get("seller") or {}).get("name", "?"), "baslik": name,
+                    "link": o.get("url") or url,
+                })
+                n += 1
+        log(f"Cimri {p.get('kisa_ad') or p['ad']} {color}: {n} teklif")
+        time.sleep(random.uniform(1.5, 3.5))
+    return offers
+
+
+def campaign_note(text):
+    """Akakçe'deki mağaza kampanya notundan işe yarayanı (kart puanı, kupon...) seç."""
+    t = (text or "").strip()
+    low = t.lower()
+    if not re.search(r"\d", re.sub(r"n11|a101|\d+'?(de|da|te|ta)\b", "", low)):
+        return None
+    if any(w in low for w in ("kargo", "ücreti", "teslimat", "yorum")):
+        return None
+    if not any(w in low for w in ("puan", "indirim", "kupon", "%", " tl", "taksit", "chip", "bonus", "club", "hediye")):
+        return None
+    return t[:110]
+
+
+def scrape_akakce(cfg, state, prods):
+    """Akakçe hız sınırı (HTTP 429) koyduğu için en fazla `akakce_min_dk` dakikada bir taranır;
+    arada son başarılı sonuçlar (en fazla 60 dk eski) kullanılır. 429 gelirse tarama durur, bekleme başlar.
+    Bütün ürünlerin Akakçe linkleri tek turda sırayla taranır."""
+    cache = state.setdefault("_akakce_cache", {})   # url -> {"t": epoch, "urun": id, "offers": [...]}
+    now = time.time()
+    jobs = [(u, p) for p in prods for u in links_of(p, "akakce")]
+    wanted_urls = {u for u, _ in jobs}
+    for u in list(cache):
+        if u not in wanted_urls or now - cache[u].get("t", 0) > 6 * 3600:
+            cache.pop(u, None)
+    fresh = {u: c for u, c in cache.items() if now - c.get("t", 0) < 3600}
+    cached = [o for c in fresh.values() for o in c["offers"]]
+    if not jobs:
+        return []
+    if host_paused(state, "akakce.com") or now - state.get("_akakce_son", 0) < float(cfg.get("akakce_min_dk", 10)) * 60:
+        return cached
+    state["_akakce_son"] = now
+    offers, done = [], set()
+    for url, p in jobs:
+        color = norm_color(p, re.sub(r".*/en-ucuz-|-fiyati.*", "", url) if p.get("renk_esleme") else "")
+        cl = "" if color == "-" else f" {color}"
+        try:
+            soup = BeautifulSoup(fetch(url, ["chrome"]), "html.parser")
+        except Exception as e:
+            if "429" in str(e) or isinstance(e, BotEngeli):
+                host_blocked(state, "akakce.com")   # kalanlar için önbellek kullanılır
+                break
+            fetch_fail(state, url, f"Akakçe {p.get('kisa_ad') or p['ad']}{cl}", e)
+            offers += (fresh.get(url) or {}).get("offers", [])
+            done.add(url)
+            continue
+        host_ok(state, "akakce.com")
+        fetch_ok(state, url)
+        start = len(offers)
+        for li in soup.select("#PL > li"):
+            pt, pn, v = li.select_one(".pt_v8"), li.select_one(".pn_v8"), li.select_one(".v_v8")
+            if not (pt and pn and v):
+                continue
+            try:
+                price = float(pt.get_text("", strip=True).replace("TL", "").replace(".", "").replace(",", ".").strip())
+            except ValueError:
+                continue
+            stock = li.select_one(".stock_v8")
+            if stock and "tükendi" in stock.get_text().lower():
+                continue
+            img = v.find("img")
+            shop = (img.get("alt") if img else "") or v.get_text(" ", strip=True)
+            sub = v.get_text("", strip=True)
+            seller = f"{shop}/{sub.lstrip('/').strip()}" if sub.startswith("/") else shop
+            note = campaign_note(li.select_one(".vds_v8").get_text(" ", strip=True) if li.select_one(".vds_v8") else "")
+            offers.append({"kaynak": "Akakçe", "urun": p["id"], "renk": color, "fiyat": price,
+                           "satici": seller, "baslik": pn.get_text(" ", strip=True), "link": url,
+                           "notlar": [note] if note else []})
+        log(f"Akakçe {p.get('kisa_ad') or p['ad']}{cl}: {len(offers) - start} teklif")
+        cache[url] = {"t": now, "urun": p["id"], "offers": offers[start:]}
+        done.add(url)
+        time.sleep(random.uniform(3, 6))
+    offers += [o for u, c in fresh.items() if u not in done for o in c["offers"]]
+    return offers
+
+
+# ---------------------------------------------------------------- bildirim
+def notify(cfg, title, body, url=None, oncelik=5):
+    """oncelik: 1-5 (ntfy). 5 = acil (sesli alarm), 2 = sessiz özet."""
+    b = cfg.get("bildirim", {})
+    log(f"BİLDİRİM[{oncelik}]: {title} | {body.replace(chr(10), ' / ')}")
+    if b.get("windows", True) and WINDOWS:
+        try:
+            quiet = pc_quiet_now(b)
+            windows_toast(title, body, url, loud=oncelik >= 4 and not quiet, silent=quiet)
+        except Exception as e:
+            log(f"Windows bildirimi HATA: {e}")
+    if b.get("ntfy_konu"):
+        try:
+            payload = {"topic": b["ntfy_konu"], "title": title, "message": body,
+                       "priority": oncelik, "tags": ["moneybag"]}
+            if url:
+                payload["click"] = url
+                payload["actions"] = [{"action": "view", "label": "Siteye git", "url": url}]
+            r = requests.post(b.get("ntfy_sunucu") or "https://ntfy.sh/", json=payload, timeout=15)
+            if r.status_code != 200:
+                log(f"ntfy HATA: HTTP {r.status_code} {r.text[:200]}")
+        except Exception as e:
+            log(f"ntfy HATA: {e}")
+    if b.get("telegram_bot_token") and b.get("telegram_chat_id"):
+        try:
+            text = f"*{title}*\n{body}" + (f"\n{url}" if url else "")
+            requests.post(f"https://api.telegram.org/bot{b['telegram_bot_token']}/sendMessage",
+                          json={"chat_id": b["telegram_chat_id"], "text": text,
+                                "parse_mode": "Markdown", "disable_web_page_preview": True}, timeout=15)
+        except Exception as e:
+            log(f"Telegram HATA: {e}")
+
+
+def _xml(s):
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+             .replace('"', "&quot;").replace("'", "&apos;"))
+
+
+def pc_quiet_now(b, now=None):
+    """bildirim.pc_sessiz_saatler = {"baslangic": "23:00", "bitis": "09:00"} aralığında PC sessiz.
+    Telefon (ntfy) bundan etkilenmez."""
+    q = b.get("pc_sessiz_saatler") or {}
+    if not q.get("baslangic") or not q.get("bitis"):
+        return False
+    now = now or datetime.now()
+    cur = now.hour * 60 + now.minute
+    s, e = ((int(x.split(":")[0]) * 60 + int(x.split(":")[1])) for x in (q["baslangic"], q["bitis"]))
+    return (s <= cur < e) if s <= e else (cur >= s or cur < e)
+
+
+def windows_toast(title, body, url=None, loud=True, silent=False):
+    launch = f' activationType="protocol" launch="{_xml(url)}"' if url else ""
+    lines = "".join(f"<text>{_xml(l)}</text>" for l in body.split("\n")[:2])
+    scen = ' scenario="reminder"' if loud else ""
+    sound = "Looping.Alarm" if loud else "Default"
+    audio = ('<audio silent="true"/>' if silent
+             else f'<audio src="ms-winsoundevent:Notification.{sound}" loop="false"/>')
+    xml = (f'<toast{scen}{launch}><visual><binding template="ToastGeneric">'
+           f"<text>{_xml(title)}</text>{lines}</binding></visual>"
+           + audio
+           + (f'<actions><action content="Siteye git" activationType="protocol" arguments="{_xml(url)}"/>'
+              f'<action content="Kapat" activationType="system" arguments="dismiss"/></actions>' if url else "")
+           + "</toast>")
+    ps = f"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml(@'
+{xml}
+'@)
+$t = [Windows.UI.Notifications.ToastNotification]::new($x)
+$app = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($t)
+"""
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                   check=True, capture_output=True, timeout=30,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def open_link(url):
+    try:
+        if WINDOWS:
+            os.startfile(url)
+        else:
+            webbrowser.open(url)
+    except Exception as e:
+        log(f"Link açılamadı: {e}")
+
+
+# ---------------------------------------------------------------- filtre
+def merchant(o):
+    """Ürünü gerçekten satan mağaza (pazaryerindeki alt satıcı dahil)."""
+    if o["kaynak"] == "Epey":
+        m = re.search(r"Satıcı:\s*([^|]+)", o["baslik"])
+        return (m.group(1) if m else o["satici"]).strip()
+    return re.sub(r"\s*\([^)]*\)$", "", o["satici"].split("/", 1)[-1]).strip()
+
+
+def is_trusted(cfg, name):
+    n = squash(name)
+    return any(t in n for t in (squash(x) for x in cfg.get("guvenilir_saticilar") or []) if t)
+
+
+GARANTI_IFADE = ["distributor garantili", "apple turkiye garantili", "turkiye garantili"]
+
+
+def warranty_ok(cfg, p, o):
+    """Yasaklı satıcı / ithalatçı garantili değilse ve (gerekirse) distribütör garantiliyse True.
+    satici_gercek alanını da doldurur."""
+    text = simple(f"{o['baslik']} {o['satici']}")
+    o["satici_gercek"] = merchant(o)
+    banned = list(cfg.get("yasakli_saticilar") or []) + list(p.get("yasakli_saticilar") or [])
+    if any(simple(b) in text for b in banned if simple(b)):
+        return False
+    if "ithalatci" in text:
+        return False
+    if not opt(cfg, p, "sadece_distributor", False):
+        return True
+    if is_trusted(cfg, o["satici_gercek"]):
+        return True
+    phrases = [simple(x) for x in p.get("garanti_ifadeleri") or GARANTI_IFADE]
+    return bool(opt(cfg, p, "pazaryeri_distributor_kabul", True)) and any(x in text for x in phrases)
+
+
+def filter_offers(cfg, p, offers):
+    colors = {c.lower() for c in p.get("renkler") or []}
+    bad = [w.lower() for w in list(cfg.get("haric_kelimeler") or []) + list(p.get("haric_kelimeler") or [])]
+    must = [squash(w) for w in p.get("zorunlu_kelimeler") or [] if squash(w)]
+    lo, hi = float(p.get("min_fiyat") or 0), float(p.get("max_fiyat") or 0) or float("inf")
+    out, seen = [], set()
+    for o in offers:
+        if o.get("urun") != p["id"]:
+            continue
+        if colors and o["renk"].lower() not in colors:
+            continue
+        if not (lo <= o["fiyat"] <= hi):
+            continue
+        text = f"{o['baslik']} {o['satici']}".lower()
+        if any(w in text for w in bad):
+            continue
+        if must:
+            st = squash(o["baslik"])
+            if not all(m in st for m in must):
+                continue
+        if not warranty_ok(cfg, p, o):
+            continue
+        key = (o["satici"].lower(), round(o["fiyat"]), o["renk"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(o)
+    return out
+
+
+# ---------------------------------------------------------------- doğrudan mağaza
+STORE_NAMES = {"mediamarkt.com.tr": "MediaMarkt", "vatanbilgisayar.com": "Vatan", "teknosa.com": "Teknosa",
+               "troyestore.com": "Troy", "a101.com.tr": "A101", "amazon.com.tr": "Amazon",
+               "trendyol.com": "Trendyol", "n11.com": "n11", "pttavm.com": "PttAVM",
+               "pazarama.com": "Pazarama", "apple.com": "Apple", "itopya.com": "İtopya",
+               "incehesap.com": "İnceHesap", "gurgencler.com.tr": "Gürgençler"}
+DIRECT_HOSTS = ("mediamarkt.com.tr", "vatanbilgisayar.com", "teknosa.com",
+                "troyestore.com", "a101.com.tr", "amazon.com.tr", "trendyol.com")
+MARKETPLACE_HOSTS = ("trendyol.com",)   # burada sadece güvenilir satıcıların ilanları izlenir
+AMAZON_SELLER = "A3I1FSUSZBDTAB"   # Amazon'un kendi satışı
+IN_STOCK = ("InStock", "LimitedAvailability", "OnlineOnly", "InStoreOnly")
+
+
+def remember_store_links(cfg, p, state, offers):
+    """Epey'de görülen büyük mağaza ürün sayfalarını sakla (doğrudan, gecikmesiz kontrol için)."""
+    links = state.setdefault("_magaza_linkleri", {})
+    hb = state.setdefault("_hb_urunler", {})
+    need_dist = opt(cfg, p, "sadece_distributor", False)
+    for o in offers:
+        if o["kaynak"] != "Epey":
+            continue
+        h = host_of(o["link"])
+        if h == "hepsiburada.com":
+            t = simple(o["baslik"])
+            if "ithalatci" in t or (need_dist and not any(x in t for x in GARANTI_IFADE + ["distributor"])):
+                continue
+            base = o["link"].split("?", 1)[0]
+            hb.setdefault(base, {"urun": p["id"], "renk": o["renk"],
+                                 "baslik": re.split(r"\s*Satıcı:", o["baslik"])[0].strip()})
+            continue
+        if h not in DIRECT_HOSTS or (h == "amazon.com.tr" and AMAZON_SELLER not in o["link"]):
+            continue
+        own = squash(merchant(o))
+        if h in MARKETPLACE_HOSTS:
+            if not is_trusted(cfg, merchant(o)):
+                continue
+        elif "Satıcı:" in o["baslik"] and own not in ("turkiyemagaza", squash(o["satici"])):
+            continue   # pazaryeri alt satıcısı, mağazanın kendi satışı değil
+        name = merchant(o) if h in MARKETPLACE_HOSTS else o["satici"]
+        links[o["link"]] = {"urun": p["id"], "renk": o["renk"], "satici": name,
+                            "pazaryeri": o["satici"] if h in MARKETPLACE_HOSTS else "",
+                            "baslik": o["baslik"]}
+
+
+def _json_at(html, key):
+    i = html.find(key)
+    if i < 0:
+        return None
+    try:
+        return json.JSONDecoder().raw_decode(html[i + len(key):])[0]
+    except ValueError:
+        return None
+
+
+def _val(d, *path):
+    for k in path:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def parse_trendyol(cfg, html):
+    ml = _json_at(html, '"merchantListing":')
+    if not ml:
+        return None
+    v = ml.get("winnerVariant") or (ml.get("variants") or [{}])[0]
+    pr = v.get("price") or {}
+    selling = _val(pr, "sellingPrice", "value")
+    basket = _val(pr, "discountedPrice", "value") or selling
+    coupon = _val(pr, "couponApplicablePrice", "value") or basket
+    plus = _val(pr, "tyPlusCouponApplicablePrice", "value") or coupon
+    if not basket:
+        return None
+    notes, eff = [], min(x for x in (basket, coupon) if x)
+    for promo in ml.get("promotions") or []:
+        if promo.get("promotionDiscountType") != "Cargo" and promo.get("name"):
+            notes.append(promo["name"])
+    if coupon and coupon < basket:
+        notes.append(f"kuponla {tl(coupon)}")
+    if v.get("hasCollectable"):
+        notes.append("toplanabilir kupon var!")
+    if plus and plus < eff:
+        if cfg.get("ucretli_uyelik_fiyatlari", False):
+            eff = plus
+        notes.append(f"Trendyol Plus ile {tl(plus)}")
+    if selling and eff < selling:
+        notes.insert(0, f"liste {tl(selling)}")
+    seller = _val(ml, "merchant", "name")
+    return {"liste": selling or basket, "efektif": eff, "stok": bool(v.get("inStock", True)), "notlar": notes,
+            "satici": f"{seller} (Trendyol)" if seller else None}
+
+
+def parse_mediamarkt(base, html):
+    """Sepette / uygulama / MediaMarkt CLUB fiyatlarını bulur."""
+    best, notes = base, []
+    for m in re.finditer(r'"__typename":"CofrPriceFeature"', html):
+        try:
+            obj = json.JSONDecoder().raw_decode(html[m.start() - 1:])[0]
+        except ValueError:
+            continue
+        if obj.get("isProductOfTypeMarketplace") or _val(obj, "price", "amount") != base:
+            continue
+        labels = {"promoPrice": "sepette", "promoPriceApp": "uygulamada",
+                  "loyaltyPromoPrice": "CLUB üyelerine", "loyaltyPromoPriceApp": "CLUB + uygulamada"}
+        for k, lbl in labels.items():
+            amt = _val(obj, k, "amount")
+            if amt and amt < base:
+                notes.append(f"{lbl} {tl(amt)}")
+                best = min(best, amt)
+        strike = _val(obj, "strikePrice", "amount")
+        disc = _val(obj, "price", "discount")
+        if strike and strike > base and disc:
+            notes.append(f"{tl(strike)} yerine, {tl(disc)} indirimli")
+        break
+    return best, notes
+
+
+def parse_amazon_coupon(price, html):
+    i = html.find('id="couponsInBuybox_feature_div"')
+    if i < 0:
+        return price, []
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html[i:i + 4000]))
+    if "kupon" not in text.lower():
+        return price, []
+    m = re.search(r"(\d[\d.]*)\s*TL[^.]{0,40}kupon|kupon[^.]{0,60}?(\d[\d.]*)\s*TL", text, re.I)
+    pct = re.search(r"%\s*(\d+)[^.]{0,40}kupon|kupon[^.]{0,60}?%\s*(\d+)", text, re.I)
+    if m:
+        amt = float((m.group(1) or m.group(2)).replace(".", ""))
+        if 0 < amt < price * 0.5:
+            return price - amt, [f"Amazon kuponu −{tl(amt)} (sayfada 'kupon uygula'yı işaretle)"]
+    if pct:
+        n = int(pct.group(1) or pct.group(2))
+        if 0 < n < 50:
+            return price * (1 - n / 100), [f"Amazon kuponu %{n} (sayfada 'kupon uygula'yı işaretle)"]
+    return price, ["Amazon'da kupon var (tutarı okunamadı)"]
+
+
+def pv_gain(cfg, price, n):
+    """Faizsiz n taksitin bugünkü değer avantajı (paranı mevduatta tutsaydın kazanacağın)."""
+    r = float(cfg.get("mevduat_aylik_faiz_yuzde", 3.0)) / 100
+    if n <= 1 or r <= 0:
+        return 0.0
+    pay = price / n
+    return price - sum(pay / (1 + r) ** k for k in range(1, n + 1))
+
+
+def parse_installments(cfg, url, html, price):
+    """Mağaza sayfasındaki taksit / alışveriş kredisi bilgisini çıkarır.
+    Döner: (notlar, sifir_faiz) — sifir_faiz: [(açıklama, taksit_sayısı)]"""
+    import html as _h
+    t = _h.unescape(html.replace("\\u003c", "<").replace("\\u003e", ">").replace('\\"', '"'))
+    t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t))
+    notes, zero = [], []
+    card_ban = bool(re.search(r"(?i)iphone modellerinde taksit(?:le satış seçeneği)? bulunmamaktadır|"
+                              r"cep telefonu alımlarında kredi kartlarına taksitlendirme işlemi yapılmaz", t))
+    # Alışveriş kredisi tablosu (Teknosa vb.): "VADE (AY) AYLIK FAİZ ORANI ... 3 4,19% ..."
+    i = t.find("AYLIK FAİZ ORANI")
+    if i >= 0:
+        rows = re.findall(r"\b(\d{1,2}) (\d{1,2},\d{1,2})% ", t[i:i + 3000])
+        rates = {int(n): float(r.replace(",", ".")) for n, r in rows if 1 <= int(n) <= 36}
+        if rates:
+            best = min(rates.values())
+            if best <= 0.01:
+                n = max(k for k, v in rates.items() if v <= 0.01)
+                zero.append((f"0 faizli {n} ay alışveriş kredisi", n))
+            else:
+                notes.append(f"alışveriş kredisi aylık %{best:.2f} faiz (faizsiz değil)")
+    # "N aya varan taksit imkanı ! (X TL ve üzeri): Banka, Banka" (MediaMarkt ürün açıklaması)
+    for n, mn, banks in re.findall(r"(\d{1,2}) aya varan taksit imkanı ?! ?\((\d[\d.]*) TL ve üzeri\): ([^\\\"]{3,80})", t):
+        n, mn = int(n), float(mn.replace(".", ""))
+        if price >= mn and n > 1:
+            zero.append((f"peşin fiyatına {n} aya varan taksit ({banks.strip().rstrip(',')})", n))
+    # Genel ibareler: "0 faizli", "faizsiz", "vade farksız N taksit"
+    for m in ([] if card_ban else re.finditer(r"(?i)(?:%0|0|sıfır) faizli[^.!]{0,60}|faizsiz[^.!]{0,60}|vade farksız (\d{1,2}) taksit[^.!]{0,60}", t)):
+        ctx = t[max(0, m.start() - 150): m.end()]
+        if re.search(r"(?i)iphone modellerinde taksitle satış seçeneği bulunmamaktadır|mac, ipad|watch|airpods", ctx):
+            continue
+        nm = re.search(r"(?i)(\d{1,2}) (?:ay|taksit)", m.group(0))
+        n = int(nm.group(1)) if nm else 3
+        if 1 < n <= 36:
+            zero.append((m.group(0).strip()[:70], n))
+    # Ürün rozeti (Vatan): ".../badge/fibabanka-ile-3taksit-....png" -> alışveriş kredisi ile N taksit
+    for bank, n in re.findall(r"badge/+([a-z]+)-ile-(\d{1,2})-?taksit", html, re.I):
+        zero.append((f"{bank.capitalize()} alışveriş kredisi ile {n} taksit (mağaza 'peşin fiyatına' diyor; "
+                     f"ödeme adımında faiz oranını kontrol et)", int(n)))
+    # Kart taksit tablosu (Vatan): toplam tutarı peşinle aynı olan çoklu taksit satırı
+    for n, tot in re.findall(r"\b(\d{1,2}) Taksit\s+([\d.]+(?:,\d\d)?) TL", t):
+        try:
+            if int(n) > 1 and abs(float(tot.replace(".", "").replace(",", ".")) - price) < 2:
+                zero.append((f"kartla vade farksız {n} taksit", int(n)))
+        except ValueError:
+            pass
+    seen, uniq = set(), []
+    for d, n in zero:
+        if (d[:30], n) not in seen:
+            seen.add((d[:30], n))
+            uniq.append((d, n))
+    for d, n in uniq[:2]:
+        g = pv_gain(cfg, price, n)
+        notes.append(f"{d} → faiz avantajı ≈ {tl(g)} (ödeme sayfasında doğrula)")
+    return notes, uniq
+
+
+def parse_store_page(cfg, url, html):
+    """{'liste','efektif','stok','notlar', 'satici'?} döner; fiyat bulunamazsa None."""
+    if "trendyol.com" in url:
+        return parse_trendyol(cfg, html)
+    if "amazon.com.tr" in url:
+        m = re.search(r'class="a-price-whole">([\d.]+)', html)
+        av = re.search(r'id="availability"[\s\S]{0,400}?<span[^>]*>\s*([^<]+)', html)
+        if not m:
+            return None
+        price = float(m.group(1).replace(".", ""))
+        own = AMAZON_SELLER in html
+        stok = bool(av) and "stokta" in av.group(1).lower()
+        eff, notes = parse_amazon_coupon(price, html)
+        return {"liste": price, "efektif": eff, "stok": stok, "notlar": notes,
+                "satici": "Amazon" if own else "Amazon/diğer satıcı"}
+    m = re.search(r'"offers"\s*:\s*\{[^{}]*?"price"\s*:\s*"?([\d.]+)', html)
+    if not m:
+        if re.search(r"Gelince Haber Ver|Stokta Yok|Tükendi|Satışta Değil", html):
+            return {"liste": None, "efektif": None, "stok": False, "notlar": []}
+        return None
+    chunk = html[m.start(): m.start() + 1200]
+    av = re.search(r'"availability"\s*:\s*"[^"]*?/(\w+)"', chunk)
+    price = float(m.group(1))
+    eff, notes = (parse_mediamarkt(price, html) if "mediamarkt.com.tr" in url else (price, []))
+    return {"liste": price, "efektif": eff, "stok": av is None or av.group(1) in IN_STOCK, "notlar": notes}
+
+
+def host_paused(state, host):
+    """Bot engeli sonrası bekleme süresi dolmadıysa True."""
+    until = (state.get("_host_bekle") or {}).get(host, {}).get("kadar", 0)
+    return time.time() < until
+
+
+def host_blocked(state, host):
+    """Engel tekrarlandıkça bekleme uzar: 30 dk → 60 → 120 → en fazla 180 dk."""
+    hb = state.setdefault("_host_bekle", {})
+    h = hb.setdefault(host, {"sayi": 0})
+    h["sayi"] = h.get("sayi", 0) + 1
+    mins = min(180, 30 * 2 ** (h["sayi"] - 1))
+    h["kadar"] = time.time() + mins * 60
+    log(f"Mağaza {host}: erişim sınırı/bot kontrolü — {mins} dk ara veriliyor (fiyat diğer kaynaklardan gelmeye devam eder)")
+
+
+def host_ok(state, host):
+    (state.get("_host_bekle") or {}).pop(host, None)
+
+
+def fetch_fail(state, key, label, e, esik=3):
+    """Geçici hatalar sessizce sayılır; üst üste `esik` kez olursa HATA olarak görünür."""
+    f = state.setdefault("_hata_sayac", {})
+    f[key] = f.get(key, 0) + 1
+    if f[key] >= esik:
+        log(f"{label} HATA ({f[key]}. kez üst üste): {str(e)[:80]}")
+    else:
+        log(f"{label}: geçici hata, sonraki turda tekrar denenecek ({str(e)[:60]})")
+
+
+def fetch_ok(state, key):
+    (state.get("_hata_sayac") or {}).pop(key, None)
+
+
+def direct_targets(p, state):
+    """Bu ürün için doğrudan okunacak mağaza sayfaları: Epey'den öğrenilenler + config'te verilenler."""
+    out = {u: m for u, m in (state.get("_magaza_linkleri") or {}).items() if m.get("urun") == p["id"]}
+    for u in links_of(p, "magaza"):
+        h = host_of(u)
+        out.setdefault(u, {"urun": p["id"], "renk": "-", "satici": STORE_NAMES.get(h, h),
+                           "pazaryeri": "", "baslik": p["ad"], "elle": True})
+    return out
+
+
+def scrape_direct(cfg, p, state, oos):
+    offers = []
+    if not cfg.get("magaza_kontrolu", True):
+        return offers
+    for url, meta in direct_targets(p, state).items():
+        host = host_of(url)
+        if host_paused(state, host):
+            continue
+        try:
+            html_cache = fetch(url, ["chrome", "safari17_0"])
+            r = parse_store_page(cfg, url, html_cache)
+        except BotEngeli:
+            host_blocked(state, host)
+            continue
+        except Exception as e:
+            fetch_fail(state, url, f"Mağaza {host}", e)
+            continue
+        host_ok(state, host)
+        fetch_ok(state, url)
+        if not r:
+            log(f"Mağaza {host}: fiyat okunamadı")
+            continue
+        seller = meta["satici"]
+        if meta.get("elle") and r.get("satici"):
+            seller = r["satici"]
+        name = seller + (f" ({meta['pazaryeri']})" if meta.get("pazaryeri") else "")
+        if r["stok"] and cfg.get("taksit_kontrolu", True):
+            try:
+                tn, tz = parse_installments(cfg, url, html_cache, r["efektif"])
+            except Exception:
+                tn, tz = [], []
+            r["notlar"] = r["notlar"] + tn
+            known = state.setdefault("_taksit_gorulen", {})
+            for d, n in tz:
+                key = f"{host}|{d[:40]}|{n}"
+                if key not in known:
+                    known[key] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    if state.get("_taksit_ilk_bitti"):
+                        g = pv_gain(cfg, r["efektif"], n)
+                        notify(cfg, f"💳 Faizsiz taksit: {p['ad']} — {name} {n} ay",
+                               f"{d}\n{tl(r['efektif'])} · {meta['renk']}\nPeşin ödemeye göre faiz avantajı ≈ {tl(g)} "
+                               f"(mevduat %{cfg.get('mevduat_aylik_faiz_yuzde', 3.0)}/ay varsayımı)", url, oncelik=4)
+        if not r["stok"]:
+            log(f"Mağaza {name} {meta['renk']}: STOKTA YOK (diğer sitelerdeki eski ilanı da sayılmayacak)")
+            oos.append([squash(seller), meta["renk"]])
+            continue
+        if r["notlar"]:
+            log(f"Mağaza {name}: {tl(r['efektif'])} — " + "; ".join(r["notlar"]))
+        offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"],
+                       "fiyat": r["efektif"], "liste_fiyat": r["liste"], "notlar": r["notlar"],
+                       "satici": name, "baslik": meta["baslik"], "link": url})
+        time.sleep(random.uniform(0.8, 2))
+    return offers
+
+
+def parse_hepsiburada(html):
+    """Hepsiburada ürün sayfası -> [(satıcı, fiyat, stokta_mı)], Premium Hepsipara yüzdesi, ürün adı."""
+    m = re.search(r'<script type="mime/invalid" id="reduxStore">\s*(.*?)\s*</script>', html, re.S)
+    if not m:
+        return None, None, None
+    try:
+        pd = json.loads(m.group(1))["productState"]["product"]
+    except (ValueError, KeyError):
+        return None, None, None
+    rows = []
+
+    def price_of(x):
+        vals = [pp.get("value") for pp in x.get("prices") or [] if pp.get("value")]
+        return min(vals) if vals else None
+
+    win = price_of(pd)
+    if win and pd.get("merchantName"):
+        rows.append((pd["merchantName"], win, bool(pd.get("isInStock", (pd.get("stockInformation") or {}).get("isInStock", True)))))
+    for x in pd.get("listings") or []:
+        pr = price_of(x)
+        st = (x.get("stockInformation") or {}).get("isInStock")
+        if pr and x.get("merchantName"):
+            rows.append((x["merchantName"], pr, True if st is None else bool(st)))
+    pm = re.search(r"%\s*(\d+)\*?\s*(?:</?\w+[^>]*>\s*)*Hepsipara", html)
+    return rows, (int(pm.group(1)) if pm else None), pd.get("name")
+
+
+def scrape_hepsiburada(cfg, p, state):
+    """Hepsiburada ürün sayfalarını doğrudan okur (Epey'den öğrenilenler + config'te verilenler)."""
+    offers = []
+    if not cfg.get("hepsiburada_kontrolu", True):
+        return offers
+    targets = {u: m for u, m in (state.get("_hb_urunler") or {}).items() if m.get("urun") == p["id"]}
+    for u in links_of(p, "hepsiburada"):
+        targets.setdefault(u.split("?", 1)[0], {"urun": p["id"], "renk": "-", "baslik": "", "elle": True})
+    for url, meta in targets.items():
+        if host_paused(state, "hepsiburada.com"):
+            break
+        try:
+            rows, prem, pname = parse_hepsiburada(fetch(url, ["chrome", "safari17_0"]))
+        except BotEngeli:
+            host_blocked(state, "hepsiburada.com")
+            break
+        except Exception as e:
+            fetch_fail(state, url, f"Hepsiburada {p.get('kisa_ad') or p['ad']} {meta['renk']}", e)
+            continue
+        host_ok(state, "hepsiburada.com")
+        fetch_ok(state, url)
+        if rows is None:
+            log(f"Hepsiburada {meta['renk']}: fiyat okunamadı")
+            continue
+        title = meta.get("baslik") or pname or p["ad"]
+        seen = set()
+        for name, price, stok in rows:
+            if name in seen or not stok:
+                continue
+            seen.add(name)
+            notes = []
+            if prem and cfg.get("hepsipara_ipucu", True):
+                notes.append(f"Premium + Hepsipay ile %{prem}'e varan Hepsipara (~{tl(price * prem / 100)}, limit olabilir)")
+            own = squash(name) == "hepsiburada"
+            offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"],
+                           "fiyat": price, "liste_fiyat": price, "notlar": notes,
+                           "satici": "Hepsiburada" if own else f"Hepsiburada/{name}",
+                           "baslik": f"{title} Satıcı: {name}",
+                           "link": url if own else f"{url}?magaza={quote_plus(name)}"})
+        time.sleep(random.uniform(0.8, 2))
+    return offers
+
+
+# ---------------------------------------------------------------- sağlık / özet
+def health_check(cfg, state, counts):
+    h = state.setdefault("_saglik", {})
+    for src, n in counts.items():
+        key = f"{src}_bos"
+        if n:
+            if h.get(key, 0) >= 3:
+                notify(cfg, f"✅ {src} yeniden okunuyor", "Takip normale döndü.", oncelik=3)
+            h[key] = 0
+        else:
+            h[key] = h.get(key, 0) + 1
+            if h[key] == 3:
+                notify(cfg, f"⚠️ {src} okunamıyor",
+                       f"{src} 3 turdur veri vermiyor (engel / site değişikliği).\n"
+                       "Diğer kaynaklarla devam ediliyor; kontrol etmekte fayda var.", oncelik=4)
+
+
+def top_lines(offers, n=3):
+    lines, seen = [], set()
+    for o in sorted(offers, key=lambda x: (x["fiyat"], x["kaynak"] != "Mağaza")):
+        name = o.get("satici_gercek") or o["satici"]
+        k = (simple(name).split(" ")[0] if simple(name) else "", round(o["fiyat"]))
+        if k in seen:
+            continue
+        seen.add(k)
+        extra = f" [{'; '.join(o['notlar'])}]" if o.get("notlar") else ""
+        color = f" · {o['renk']}" if o.get("renk") and o["renk"] != "-" else ""
+        lines.append(f"{tl(o['fiyat'])} · {name}{color}{extra}")
+        if len(lines) == n:
+            break
+    return lines
+
+
+def maybe_summary(cfg, state, by_product):
+    now = datetime.now()
+    for slot in cfg.get("ozet_saatleri") or []:
+        try:
+            hh, mm = map(int, slot.split(":"))
+        except ValueError:
+            continue
+        at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        key = f"{now:%Y-%m-%d} {slot}"
+        if at <= now and (now - at).total_seconds() < 3 * 3600 and key > (state.get("_son_ozet") or ""):
+            state["_son_ozet"] = key
+            n = 3 if len(by_product) == 1 else 2
+            parts = []
+            for p, offers in by_product:
+                lines = top_lines(offers, n)
+                if lines:
+                    parts.append(f"{p['ad']}:\n" + "\n".join(lines))
+            notify(cfg, "🕘 Fiyat takibi günlük özet", "Takip çalışıyor. En ucuz uygunlar:\n" + "\n".join(parts),
+                   oncelik=2)
+
+
+# ---------------------------------------------------------------- state göçü
+def migrate_state(cfg, state, prods):
+    """Eski tek-iPhone state'ini (state["256GB"], meta["hafiza"]) ürün kimliklerine taşır."""
+    if state.get("_surum", 1) >= 2:
+        return
+    legacy = {p["kisa_ad"]: p["id"] for p in legacy_products(cfg)} if cfg.get("urunler") is None else {}
+    if cfg.get("urunler") is not None:
+        # yeni config + eski state: iPhone ürünü eski kimlikle tanımlıysa yine eşle
+        legacy = {p["id"].rsplit("-", 1)[-1].upper(): p["id"] for p in prods if p["id"].startswith("iphone17pro-")}
+    per = state.setdefault("_urun", {})
+    for h, pid in legacy.items():
+        if isinstance(state.get(h), dict):
+            per.setdefault(pid, state.pop(h))
+    for store in ("_magaza_linkleri", "_hb_urunler"):
+        for m in (state.get(store) or {}).values():
+            if "hafiza" in m and "urun" not in m:
+                m["urun"] = legacy.get(m.pop("hafiza"), "")
+    state.pop("_akakce_cache", None)
+    state.pop("_akakce_son", None)
+    for m in (state.get("_magaza_linkleri") or {}).values():
+        m.setdefault("urun", "")
+    state["_surum"] = 2
+
+
+# ---------------------------------------------------------------- ana kontrol
+def check_product(cfg, state, p, akakce, counts):
+    """Bir ürünün bütün kaynaklarını okur, filtreler. Döner: geçerli teklifler."""
+    epey, cimri = scrape_epey(cfg, p), scrape_cimri(cfg, p)
+    remember_store_links(cfg, p, state, filter_offers(cfg, p, epey))
+    oos = []
+    direct = scrape_direct(cfg, p, state, oos) + scrape_hepsiburada(cfg, p, state)
+    ak = [o for o in akakce if o.get("urun") == p["id"]]
+    for src, lst, has in (("Epey", epey, links_of(p, "epey")), ("Cimri", cimri, links_of(p, "cimri")),
+                          ("Akakçe", ak, links_of(p, "akakce"))):
+        if has:
+            counts[src] = counts.get(src, 0) + len(lst)
+    if direct_targets(p, state) and cfg.get("magaza_kontrolu", True):
+        counts["Mağazalar"] = counts.get("Mağazalar", 0) + len(direct)
+    log(f"[{p['id']}] Mağazalar (doğrudan): {len(direct)} stokta teklif")
+    offers = filter_offers(cfg, p, direct + epey + cimri + ak)
+    if oos:   # mağazanın kendi sayfası "stokta yok" diyorsa, fiyat sitelerindeki eski ilanını at
+        def stale(o):
+            if o["kaynak"] == "Mağaza":
+                return False
+            name = squash(o.get("satici_gercek") or o["satici"])
+            return any(s[:6] and s[:6] in name and o["renk"] == c for s, c in oos)
+        dropped = [o for o in offers if stale(o)]
+        offers = [o for o in offers if not stale(o)]
+        if dropped:
+            log(f"Stokta olmayan mağazaların {len(dropped)} eski ilanı çıkarıldı")
+    # Akakçe'deki kampanya notlarını (kart puanı vb.) aynı mağazanın diğer kaynaklardaki teklifine de ekle
+    notes = {}
+    for o in offers:
+        if o["kaynak"] == "Akakçe" and o.get("notlar"):
+            notes[(simple(o.get("satici_gercek") or o["satici"]).split(" ")[0], round(o["fiyat"]))] = o["notlar"]
+    for o in offers:
+        for k, ns in notes.items():
+            name = squash(o.get("satici_gercek") or o["satici"])
+            if k[0] and k[0] in name and abs(o["fiyat"] - k[1]) <= max(300, k[1] * 0.003):
+                o["notlar"] = list(dict.fromkeys((o.get("notlar") or []) + ns))
+    return offers
+
+
+def evaluate(cfg, state, p, offers, now):
+    """En ucuzu bulur, geçmişe yazar, alarm bildirimlerini gönderir. Döner: (özet, renkli özet)."""
+    per = state.setdefault("_urun", {})
+    first_run = p["id"] not in per
+    o = min(offers, key=lambda x: x["fiyat"])
+    label = p.get("kisa_ad") or p["ad"]
+
+    new_file = not HISTORY.exists()
+    with HISTORY.open("a", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        if new_file:
+            w.writerow(["zaman", "urun", "en_dusuk", "renk", "satici", "kaynak", "teklif_sayisi", "link"])
+        w.writerow([now, p["id"], f"{o['fiyat']:.2f}", o["renk"], o.get("satici_gercek") or o["satici"],
+                    o["kaynak"], len(offers), o["link"]])
+
+    prev = per.get(p["id"], {})
+    lowest, last = prev.get("en_dusuk"), prev.get("son")
+    target = float(p.get("hedef_fiyat") or 0)
+    early = float(p.get("erken_uyari_fiyat") or 0)
+    arrow = ""
+    if last:
+        diff = o["fiyat"] - last
+        arrow = f" ({'+' if diff > 0 else ''}{tl(diff)})" if abs(diff) >= 1 else " (=)"
+    seller = o.get("satici_gercek") or o["satici"]
+    shop = f"{o['satici']} / {seller}" if simple(seller) not in simple(o["satici"]) else o["satici"]
+    color = f" · {o['renk']}" if o["renk"] != "-" else ""
+    summary = f"{label}: {tl(o['fiyat'])} · {shop}{color} [{o['kaynak']}]{arrow}"
+    if target and o["fiyat"] < target:
+        pc = C_HIT
+    elif early and o["fiyat"] < early:
+        pc = C_BOLD + C_YELLOW
+    else:
+        pc = C_BOLD + C_CYAN
+    ac = C_DIM if arrow in ("", " (=)") else (C_GREEN if o["fiyat"] < (last or 0) else C_RED)
+    summary_c = (f"{C_BOLD}{label}:{C_RESET} {pc} {tl(o['fiyat'])} {C_RESET} · {shop}{color} "
+                 f"{C_DIM}[{o['kaynak']}]{C_RESET}{ac}{arrow}{C_RESET}")
+
+    def crossed(th):
+        return bool(th) and o["fiyat"] < th and (last is None or last >= th or o["fiyat"] < last)
+
+    body = "\n".join(top_lines(offers))
+    if last and o["fiyat"] < last - 1:
+        state["_hizli_son"] = datetime.now().isoformat(timespec="seconds")   # düşüş: bir süre sık kontrol
+    if crossed(target):
+        notify(cfg, f"🚨 HEDEF! {p['ad']}: {tl(o['fiyat'])}",
+               f"{tl(target)} altına indi — {shop} ({o['kaynak']})\n{body}", o["link"], oncelik=5)
+        if cfg.get("alarmda_linki_ac", True):
+            open_link(o["link"])
+    elif crossed(early) and o["fiyat"] >= target:
+        notify(cfg, f"👀 Yaklaşıyor: {p['ad']} {tl(o['fiyat'])}",
+               f"{tl(early)} altına indi (hedef {tl(target)}) — {shop}\n{body}", o["link"], oncelik=4)
+    elif lowest and opt(cfg, p, "rekor_dusus_bildirimi", False) and not first_run:
+        drop = lowest - o["fiyat"]
+        if drop > 0 and drop >= opt(cfg, p, "min_dusus_tl", 0) and drop >= lowest * opt(cfg, p, "min_dusus_yuzde", 0) / 100:
+            notify(cfg, f"📉 {p['ad']}: {tl(o['fiyat'])}",
+                   f"Rekor düşüş −{tl(drop)} — {shop}\n{body}", o["link"], oncelik=4)
+
+    per[p["id"]] = {
+        "ad": p["ad"],
+        "son": o["fiyat"],
+        "en_dusuk": min(o["fiyat"], lowest) if lowest else o["fiyat"],
+        "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else prev.get("en_dusuk_zaman"),
+        "satici": seller, "link": o["link"], "zaman": now,
+    }
+    if first_run:
+        notify(cfg, f"✅ Takip başladı: {p['ad']}",
+               (f"Hedef {tl(target)}\n" if target else "") + body, o["link"], oncelik=3)
+    return summary, summary_c
+
+
+def check_once(cfg):
+    state = load_json(STATE, {})
+    prods = [p for p in products(cfg) if p.get("aktif", True)]
+    migrate_state(cfg, state, prods)
+    if not prods:
+        log("Takip edilecek aktif ürün yok (config.json → urunler).")
+        return
+    akakce = scrape_akakce(cfg, state, prods) if cfg.get("akakce", True) else []
+    counts, results = {}, []
+    for p in prods:
+        try:
+            offers = check_product(cfg, state, p, akakce, counts)
+        except Exception as e:
+            log(f"[{p['id']}] HATA: {str(e)[:120]}\n" + traceback.format_exc())
+            offers = []
+        if not offers:
+            log(f"HATA: {p['ad']} için geçerli teklif bulunamadı (linkleri / zorunlu_kelimeler / min-max fiyatı kontrol et)")
+        results.append((p, offers))
+    health_check(cfg, state, counts)
+    if not any(offers for _, offers in results):
+        save_json(STATE, state)
+        raise RuntimeError("hiç geçerli teklif bulunamadı (site yapısı değişmiş veya engellenmiş olabilir)")
+    try:
+        scan_bank_campaigns(cfg, state)
+    except Exception as e:
+        log(f"Banka taraması HATA: {str(e)[:80]}")
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    summary, summary_c, total = [], [], 0
+    for p, offers in results:
+        if not offers:
+            continue
+        apply_card_campaigns(cfg, offers, state.get("_oto_kampanyalar", []))
+        s, sc = evaluate(cfg, state, p, offers, now)
+        summary.append(s)
+        summary_c.append(sc)
+        total += len(offers)
+
+    state["_konsol_ozet"] = " | ".join(re.sub(r"\s*\x1b\[2m\[[^\]]*\]\x1b\[0m", "", x) for x in summary_c)
+    log(f"{total} geçerli teklif. " + " | ".join(summary),
+        colored=f"{total} geçerli teklif. " + " | ".join(summary_c), console=False if KONSOL_SADE else None)
+    maybe_summary(cfg, state, [r for r in results if r[1]])
+    try:
+        check_apple_fx(cfg, state, prods)
+    except Exception as e:
+        log(f"Zam kontrolü HATA: {str(e)[:80]}")
+    save_json(STATE, state)
+
+
+def platform_of(o):
+    """Ödemenin geçtiği site (kart kampanyaları buna göre geçerli): 'MediaMarkt (Trendyol)' -> Trendyol."""
+    s = o["satici"]
+    m = re.search(r"\(([^)]+)\)", s)
+    if m:
+        return m.group(1)
+    return s.split("/", 1)[0]
+
+
+def apply_card_campaigns(cfg, offers, extra=()):
+    """Kartının puan/chip-para kampanyasını efektif fiyattan düş; kartın yoksa sadece not olarak yaz."""
+    mine = {squash(k) for k in cfg.get("kartlarim") or []}
+    today = datetime.now().strftime("%Y-%m-%d")
+    for o in offers:
+        plat = squash(platform_of(o))
+        best_amt, best_c, hints = 0, None, []
+        for c in list(cfg.get("kart_kampanyalari") or []) + list(extra):
+            if c.get("bitis", "9999") < today or o["fiyat"] < c.get("min_tutar", 0):
+                continue
+            shop = squash(c.get("magaza", "*")) if c.get("magaza", "*") != "*" else "*"
+            if shop != "*" and shop not in plat:
+                continue
+            card = squash(c["kart"])
+            amt = float(c.get("tutar", 0))
+            if card in mine:
+                if amt > best_amt:
+                    best_amt, best_c = amt, c
+            else:
+                hints.append((amt, c))
+        notes = o.setdefault("notlar", [])
+        if best_c:
+            o["fiyat_ham"] = o["fiyat"]
+            o["fiyat"] = o["fiyat"] - best_amt
+            notes.append(f"{best_c['kart']} kartınla −{tl(best_amt)} puan dahil, son gün {'.'.join(reversed(best_c.get('bitis', '?').split('-')[1:]))}")
+        elif hints and cfg.get("kart_ipuclari", True):
+            amt, c = max(hints, key=lambda h: h[0])
+            notes.append(f"{c['kart']} kartla −{tl(amt)} olurdu")
+
+
+# ---------------------------------------------------------------- banka kampanyaları (otomatik)
+BANK_PAGES = {
+    "Maximum": ["https://www.maximum.com.tr/kampanyalar",
+                "https://www.maximum.com.tr/kampanyalar/elektronik-kampanyalari"],
+    "Bonus": ["https://www.bonus.com.tr/kampanyalar",
+              "https://www.bonus.com.tr/kampanyalar/sektor/elektronik"],
+    "World": ["https://www.worldcard.com.tr/kampanyalar"],
+    "Axess": ["https://www.axess.com.tr/kampanyalar",
+              "https://www.axess.com.tr/axess/kampanyalar/elektronik--iletisim"],
+    "CardFinans": ["https://www.cardfinans.com.tr/kampanyalar"],
+}
+BANK_STORES = {"mediamarkt": "MediaMarkt", "media markt": "MediaMarkt", "teknosa": "Teknosa",
+               "vatan": "Vatan", "amazon": "Amazon", "hepsiburada": "Hepsiburada", "hepsipay": "Hepsiburada",
+               "trendyol": "Trendyol", "a101": "A101", "troyestore": "Troy", "troy apple": "Troy",
+               "gurgencler": "Gürgençler", "gürgençler": "Gürgençler", "pazarama": "Pazarama"}
+BANK_SKIP = re.compile(r"trendyol ?go|go market|yemek|milla|dolap|uber|getir|market sipari|beyaz eşya|"
+                       r"kitap|kültür|seyahat|otel|akaryakıt|çekiliş|samsung|galaxy|philips|monster|prime|ulaşım|taşıma|"
+                       r"market|waikiki|d&r|idefix|evidea|biletinial|google play|hava yolu|kask|tatil|kiralama|"
+                       r"restoran|fatura|beymen|pati|maximil", re.I)
+BANK_TOPIC = re.compile(r"telefon|iphone|apple|elektronik|"
+                        + "|".join(BANK_STORES), re.I)
+REWARD = r"(?:maxipuan|bonus|puan|chip-?para|worldpuan|indirim|iade|hediye)"
+
+
+def _num(s):
+    return float(s.replace(".", "").replace(",", "."))
+
+
+def _clean_text(h):
+    import html as _h
+    h = re.sub(r"(?s)<(script|style|nav|header|footer).*?</\1>", " ", h)
+    return _h.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h)))
+
+
+def parse_bank_campaign(title, text):
+    """Kampanya metninden mağaza, tutar kademeleri ve bitiş tarihini çıkarır."""
+    head = re.sub(r"^(Son \d+ Gün|Son Gün)\s*", "", title.split("  ")[-1].strip(), flags=re.I)
+    i = text.find(head[:30]) if len(head) >= 15 else -1
+    j = text.find(head[:30], i + 1) if i >= 0 else -1   # başlık genelde 2. kez metnin başında geçer
+    seg = text[(j if j >= 0 else i):][:2500] if i >= 0 else ""
+    seg = re.split(r"(?i)ilginizi çekebilecek|geçmiş kampanyalarımız|diğer kampanyalar|benzer kampanyalar|ilgili kampanyalar|"
+                   r"tüm kampanyalar|bunlar da ilginizi", seg)[0]
+    blob = f"{title} {seg}"
+    low = simple(title)
+    shop = next((v for k, v in BANK_STORES.items() if k in low), None)
+    if not shop:
+        low2 = simple(seg[:1200])
+        shop = next((v for k, v in BANK_STORES.items() if k in low2), None)
+    tiers = []
+    for mn, amt in re.findall(r"(\d[\d.]*)\s*TL\s*ve\s*üzeri[^.!?]{0,90}?(\d[\d.]*)\s*TL", blob, re.I):
+        mn, amt = _num(mn), _num(amt)
+        if 100 <= amt < mn and (mn, amt) not in tiers:
+            tiers.append((mn, amt))
+    per = re.search(r"her\s*(\d[\d.]*)\s*TL[^.!?]{0,60}?(\d[\d.]*)\s*TL\s*" + REWARD, blob, re.I)
+    if per and not tiers:
+        mn, amt = _num(per.group(1)), _num(per.group(2))
+        if 100 <= amt < mn:
+            tiers.append((mn, amt))
+    end = None
+    aylar = ["ocak", "şubat", "mart", "nisan", "mayıs", "haziran", "temmuz", "ağustos", "eylül",
+             "ekim", "kasım", "aralık"]
+    mm = re.search(r"\d{1,2}(?:\s*[a-zçğıöşü]+)?\s*[-–]\s*(\d{1,2})\s*(" + "|".join(aylar) + r")\s*(\d{4})", blob, re.I)
+    m = re.search(r"\d{1,2}\.\d{1,2}\.\d{4}\s*[-–]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})", blob)
+    if m:
+        end = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    elif mm:
+        end = f"{mm.group(3)}-{aylar.index(mm.group(2).lower()) + 1:02d}-{int(mm.group(1)):02d}"
+    else:
+        m = re.search(r"son\s*(\d+)\s*gün", blob, re.I)
+        if m:
+            end = (datetime.now() + timedelta(days=int(m.group(1)) - 1)).strftime("%Y-%m-%d")
+    if re.search(r"(?i)kampanya bulunamadı|kampanya sona ermiştir|süresi dolmuştur", text[:3000]):
+        end = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")   # bitmiş kampanya
+    taksit_only = bool(re.search(r"taksit", title, re.I)) and not re.search(REWARD, title, re.I)
+    return {"magaza": shop, "kademeler": tiers, "bitis": end, "sadece_taksit": taksit_only}
+
+
+def scan_bank_campaigns(cfg, state, force=False):
+    """Banka kampanya sayfalarını tarar; mağaza kampanyalarını bulur, yenileri bildirir.
+    Bulunan tutarlar state['_oto_kampanyalar'] içine yazılır ve efektif fiyat hesabına girer."""
+    if not cfg.get("banka_tarama", True):
+        return
+    now = datetime.now()
+    last = state.get("_banka_tarama_son")
+    every = float(cfg.get("banka_tarama_saat", 3)) * 3600
+    if not force and last:
+        try:
+            if (now - datetime.fromisoformat(last)).total_seconds() < every:
+                return
+        except ValueError:
+            pass
+    state["_banka_tarama_son"] = now.isoformat(timespec="seconds")
+    seen = state.setdefault("_banka_gorulen", {})
+    auto, new, ok_banks = [], [], set()
+    for bank, pages in BANK_PAGES.items():
+        found = {}
+        for page in pages:
+            try:
+                h = fetch(page, ["chrome", "safari17_0"])
+            except Exception as e:
+                log(f"Banka {bank} HATA: {str(e)[:70]}")
+                continue
+            ok_banks.add(bank)
+            base = re.match(r"https?://[^/]+", page).group(0)
+            for href, inner in re.findall(r'<a[^>]+href="([^"#]*kampanya[^"#]*)"[^>]*>(.*?)</a>', h, re.S | re.I):
+                if href.rstrip("/").count("/") < 2 or href.rstrip("/").endswith("kampanyalar"):
+                    continue
+                t = _clean_text(inner).strip()
+                alt = _clean_text(" ".join(re.findall(r'(?:alt|title)="([^"]*)"', inner)))
+                title = re.sub(r"^(Son \d+ Gün|Son Gün|Yeni)\s*", "", (t or alt).strip(), flags=re.I)
+                if len(title) < 15 or not BANK_TOPIC.search(f"{title} {href}") or BANK_SKIP.search(title):
+                    continue
+                url = href if href.startswith("http") else base + ("" if href.startswith("/") else "/") + href
+                found.setdefault(url, f"{t} {title}")
+        for url, title in found.items():
+            info = seen.get(url)
+            if not info:
+                try:
+                    text = _clean_text(fetch(url, ["chrome", "safari17_0"]))
+                except Exception:
+                    text = ""
+                info = parse_bank_campaign(title, text)
+                bt = re.sub(r"^(Son \d+ Gün|Son Gün)\s*", "", title).strip()
+                half = len(bt) // 2
+                if bt[:half].strip() and bt[half:].strip().startswith(bt[:half].strip()[:40]):
+                    bt = bt[half:].strip()
+                info.update({"baslik": bt[:140],
+                             "ilk": now.strftime("%Y-%m-%d %H:%M")})
+                seen[url] = info
+                active = (info.get("bitis") or "9999") >= now.strftime("%Y-%m-%d")
+                if active and not info["sadece_taksit"] and info.get("magaza") and info["kademeler"]:
+                    new.append((bank, url, info))
+                time.sleep(random.uniform(0.5, 1.5))
+            info["son_gorulme"] = now.strftime("%Y-%m-%d")
+            if info.get("sadece_taksit") or not info.get("magaza"):
+                continue
+            for mn, amt in info.get("kademeler") or []:
+                auto.append({"kart": bank, "magaza": info["magaza"], "tutar": amt, "min_tutar": mn,
+                             "bitis": info.get("bitis") or "9999-12-31", "aciklama": info["baslik"],
+                             "link": url, "oto": True})
+    # okunamayan bankanın eski kayıtlarını koru, okunanlarınkini yenile
+    keep = [c for c in state.get("_oto_kampanyalar", []) if c["kart"] not in ok_banks]
+    state["_oto_kampanyalar"] = keep + auto
+    log(f"Banka kampanyaları: {len(auto)} tutarlı mağaza kampanyası, {len(new)} yeni "
+        f"({', '.join(sorted(ok_banks)) or 'hiçbir banka okunamadı'})")
+    first = not state.get("_banka_ilk_tarama_bitti")
+    state["_banka_ilk_tarama_bitti"] = True
+    if new and not first:
+        lines = []
+        for bank, url, info in new[:6]:
+            amt = ""
+            if info["kademeler"]:
+                mn, a = max(info["kademeler"], key=lambda x: x[1])
+                amt = f" → {tl(mn)} üzerine {tl(a)}"
+            end = f" (son gün {'.'.join(reversed(info['bitis'].split('-')[1:]))})" if info.get("bitis") else ""
+            lines.append(f"• {bank}: {info['baslik'][:90]}{amt}{end}")
+        notify(cfg, f"💳 {len(new)} yeni kart kampanyası", "\n".join(lines), new[0][1], oncelik=3)
+    elif first and auto:
+        log("Banka kampanyaları ilk tarama: " + "; ".join(
+            f"{c['kart']} {c['magaza']} {tl(c['min_tutar'])}+ → {tl(c['tutar'])}" for c in auto[:8]))
+
+
+# ---------------------------------------------------------------- Apple zam / kur alarmı
+APPLE_BUY = "https://www.apple.com/tr/shop/buy-iphone"
+FX_URL = "https://api.frankfurter.app/latest?from=USD&to=TRY"
+
+
+def apple_prices(html):
+    """Apple Türkiye 'iPhone satın alın' sayfasındaki iPhone başlangıç fiyatları (büyükten küçüğe)."""
+    ps = {float(x) for x in re.findall(r'"fullPrice":\{"priceString":"[^"]*","raw":\{"price":"([\d.]+)"', html)}
+    return sorted((x for x in ps if x >= 30000), reverse=True)
+
+
+def check_apple_fx(cfg, state, prods, force=False):
+    """Apple Türkiye iPhone fiyatları değişirse (zam) ve dolar kuru hızlı yükselirse uyarır.
+    Sadece apple_zam_alarmi: true olan bir ürün varsa çalışır."""
+    watch = [p for p in prods if p.get("apple_zam_alarmi")]
+    if not cfg.get("zam_alarmi", True) or not watch:
+        return
+    now = datetime.now()
+    z = state.setdefault("_zam", {})
+    every = float(cfg.get("zam_kontrol_saat", 2)) * 3600
+    if not force and z.get("son"):
+        try:
+            if (now - datetime.fromisoformat(z["son"])).total_seconds() < every:
+                return
+        except ValueError:
+            pass
+    z["son"] = now.isoformat(timespec="seconds")
+    per = state.get("_urun") or {}
+    best_txt = "".join(f"\nŞu an en ucuz uygun {p['ad']}: {tl(per[p['id']]['son'])}"
+                       for p in watch if (per.get(p["id"]) or {}).get("son"))
+    try:
+        prices = apple_prices(fetch(APPLE_BUY, ["chrome", "safari17_0"]))
+    except Exception as e:
+        prices = []
+        log(f"Apple TR HATA: {str(e)[:70]}")
+    old = z.get("apple") or []
+    if prices:
+        if old and len(old) == len(prices) and old != prices:
+            pairs = [(a, b) for a, b in zip(old, prices) if abs(a - b) >= 1]
+            ups = [x for x in pairs if x[1] > x[0]]
+            lines = [f"{tl(a)} → {tl(b)} ({(b - a) / a * 100:+.1f}%)" for a, b in pairs[:5]]
+            if ups:
+                notify(cfg, "📈 Apple Türkiye iPhone fiyatlarına ZAM yaptı!",
+                       "Mağazalar genelde birkaç gün içinde fiyatı yükseltir — eski fiyattan almak için acele et.\n"
+                       + "\n".join(lines) + best_txt, APPLE_BUY, oncelik=5)
+            else:
+                notify(cfg, "📉 Apple Türkiye iPhone fiyatlarını indirdi", "\n".join(lines) + best_txt,
+                       APPLE_BUY, oncelik=4)
+            z["degisim"] = now.strftime("%Y-%m-%d %H:%M")
+        elif old and len(old) != len(prices):
+            log("Apple TR: model listesi değişti, fiyatlar yeniden kaydedildi")
+        z["apple"] = prices
+        log("Apple TR iPhone başlangıç fiyatları: " + ", ".join(tl(x) for x in prices))
+    try:
+        r = requests.get(FX_URL, impersonate="chrome", timeout=20)
+        rate = float(r.json()["rates"]["TRY"])
+    except Exception as e:
+        rate = None
+        log(f"Kur HATA: {str(e)[:70]}")
+    if rate:
+        hist = [h for h in z.get("kur", []) if (now - datetime.fromisoformat(h[0])).days < 8]
+        hist.append([now.isoformat(timespec="minutes"), rate])
+        z["kur"] = hist
+        base = min(h[1] for h in hist)
+        jump = (rate - base) / base * 100
+        th = float(cfg.get("kur_alarm_yuzde", 3))
+        if jump >= th and z.get("kur_uyari", 0) < rate * 0.995:
+            z["kur_uyari"] = rate
+            notify(cfg, f"💱 Dolar 1 haftada %{jump:.1f} yükseldi",
+                   f"USD/TRY {base:.2f} → {rate:.2f}. Kur hızla yükselince Apple ve mağazalar zam yapabilir; "
+                   f"beklemek pahalıya gelebilir.{best_txt}", oncelik=4)
+        log(f"USD/TRY {rate:.2f} (7 gün en düşük {base:.2f}, {jump:+.1f}%)")
+
+
+def next_wait(cfg, state):
+    """Normalde kontrol_araligi_dk; düşüşten sonra ve gece yarısı kampanya saatlerinde daha sık."""
+    base = max(2, cfg.get("kontrol_araligi_dk", 5)) * 60
+    if not cfg.get("hizli_mod", True):
+        return base, ""
+    fast = max(1, cfg.get("hizli_aralik_dk", 2)) * 60
+    now = datetime.now()
+    mins = now.hour * 60 + now.minute
+    if mins >= 23 * 60 + 50 or mins <= 40:
+        return fast, "gece yarısı kampanya saati"
+    for g in cfg.get("kampanya_gunleri") or []:
+        if g.get("tarih") == f"{now:%Y-%m-%d}":
+            return fast, g.get("ad") or "kampanya günü"
+    last = state.get("_hizli_son")
+    if last:
+        try:
+            if (now - datetime.fromisoformat(last)).total_seconds() < 30 * 60:
+                return fast, "fiyat yeni düştü"
+        except ValueError:
+            pass
+    return base, ""
+
+
+def keep_awake(on=True):
+    """Takip çalışırken Windows'un uykuya geçmesini engeller (ekran kapanabilir)."""
+    if not WINDOWS:
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- komutlar
+LEGACY_KEYS = ("hafizalar", "renkler", "hedef_fiyat", "erken_uyari_fiyat",
+               "_aciklama", "_hedef_fiyat_aciklama", "_erken_aciklama")
+
+
+def to_new_config(cfg):
+    """Eski config'i "urunler" listeli yeni biçime çevirir (diğer ayarlar aynen kalır)."""
+    if cfg.get("urunler") is not None:
+        return cfg, False
+    new = {"_urunler_aciklama": URUNLER_ACIKLAMA, "urunler": legacy_products(cfg)}
+    for k, v in cfg.items():
+        if k not in LEGACY_KEYS:
+            new[k] = v
+    return new, True
+
+
+URUNLER_ACIKLAMA = ("Her ürün: id, ad, hedef_fiyat, erken_uyari_fiyat, linkler (Epey/Cimri/Akakçe/Hepsiburada "
+                    "veya mağaza ürün sayfası), isteğe bağlı: zorunlu_kelimeler, haric_kelimeler, min_fiyat, "
+                    "max_fiyat, renkler, sadece_distributor, aktif. Ekleme: python tracker.py --ekle \"Ad\" "
+                    "--hedef 1500 LINK ...")
+
+
+def cmd_list(cfg):
+    state = load_json(STATE, {})
+    migrate_state(cfg, state, products(cfg))   # sadece okuma: dosyaya yazılmaz
+    per = state.get("_urun") or {}
+    for p in products(cfg):
+        st = per.get(p["id"]) or {}
+        flag = "" if p.get("aktif", True) else "  (KAPALI)"
+        print(f"\n{C_BOLD}{p['ad']}{C_RESET}  [{p['id']}]{flag}")
+        print(f"  hedef: {tl(float(p.get('hedef_fiyat') or 0)) if p.get('hedef_fiyat') else '-'}"
+              f"   erken uyarı: {tl(float(p['erken_uyari_fiyat'])) if p.get('erken_uyari_fiyat') else '-'}")
+        if st.get("son"):
+            print(f"  son: {tl(st['son'])} · {st.get('satici', '')}   en düşük: {tl(st['en_dusuk'])} ({st.get('en_dusuk_zaman', '')})")
+        srcs = {}
+        for u in p.get("linkler") or []:
+            srcs[source_of(u)] = srcs.get(source_of(u), 0) + 1
+        print("  linkler: " + (", ".join(f"{k} {v}" for k, v in srcs.items()) or "YOK"))
+
+
+def cmd_add(cfg_raw, args):
+    cfg, _ = to_new_config(cfg_raw)
+    pid = slug(args.id or args.ekle)
+    if any(p.get("id") == pid for p in cfg["urunler"]):
+        sys.exit(f"'{pid}' kimlikli ürün zaten var. Farklı --id ver ya da config.json'da düzenle.")
+    if not args.urls:
+        sys.exit("En az bir link ver (Epey / Cimri / Akakçe / Hepsiburada / mağaza ürün sayfası).")
+    bad = [u for u in args.urls if not u.startswith("http")]
+    if bad:
+        sys.exit(f"Link değil: {bad}")
+    p = {"id": pid, "ad": args.ekle, "aktif": True,
+         "hedef_fiyat": args.hedef or 0, "erken_uyari_fiyat": args.erken or 0,
+         "linkler": args.urls}
+    if args.kisa:
+        p["kisa_ad"] = args.kisa
+    if args.kelime:
+        p["zorunlu_kelimeler"] = args.kelime
+    if args.haric:
+        p["haric_kelimeler"] = args.haric
+    if args.min:
+        p["min_fiyat"] = args.min
+    if args.max:
+        p["max_fiyat"] = args.max
+    p["sadece_distributor"] = bool(args.distributor)
+    cfg["urunler"].append(p)
+    save_json(CONFIG, cfg)
+    print(f"Eklendi: {p['ad']} [{pid}] — {len(args.urls)} link. Takip bir sonraki turda başlar.")
+    print("İpucu: yanlış ürünler gelirse --kelime ile zorunlu kelime veya min/max fiyat ekle "
+          "(config.json → zorunlu_kelimeler, min_fiyat).")
+
+
+def cmd_toggle(cfg_raw, pid, on):
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") == pid:
+            p["aktif"] = on
+            save_json(CONFIG, cfg)
+            print(f"{p['ad']}: takip {'açıldı' if on else 'durduruldu'}.")
+            return
+    sys.exit(f"'{pid}' bulunamadı. Ürünler: {', '.join(p.get('id', '?') for p in cfg['urunler'])}")
+
+
+def main():
+    global KONSOL_SADE
+    ap = argparse.ArgumentParser(description="Çok ürünlü fiyat takipçisi", allow_abbrev=False)
+    ap.add_argument("--once", action="store_true", help="tek kontrol yap ve çık")
+    ap.add_argument("--test", action="store_true", help="test bildirimi gönder")
+    ap.add_argument("--liste", action="store_true", help="ürünleri ve son fiyatları göster")
+    ap.add_argument("--ekle", metavar="AD", help="yeni ürün ekle (linkleri sona yaz)")
+    ap.add_argument("--id", help="--ekle için ürün kimliği (varsayılan: addan üretilir)")
+    ap.add_argument("--kisa", help="--ekle için konsolda görünecek kısa ad")
+    ap.add_argument("--hedef", type=float, help="hedef fiyat (altına inince acil bildirim)")
+    ap.add_argument("--erken", type=float, help="erken uyarı fiyatı")
+    ap.add_argument("--min", type=float, help="bu fiyatın altındaki ilanları yok say (aksesuar/hatalı ilan)")
+    ap.add_argument("--max", type=float, help="bu fiyatın üstündeki ilanları yok say")
+    ap.add_argument("--kelime", action="append", help="ilan başlığında mutlaka geçmesi gereken kelime (tekrarlanabilir)")
+    ap.add_argument("--haric", action="append", help="ilan başlığında geçerse elenecek kelime (tekrarlanabilir)")
+    ap.add_argument("--distributor", action="store_true", help="sadece distribütör/Türkiye garantili ilanlar")
+    ap.add_argument("--kapat", metavar="ID", help="ürünün takibini durdur")
+    ap.add_argument("--ac", metavar="ID", help="ürünün takibini yeniden aç")
+    ap.add_argument("--donustur", action="store_true", help="eski config'i yeni biçime çevir")
+    ap.add_argument("--klasor", help="config/state/log klasörü")
+    ap.add_argument("urls", nargs="*", help="--ekle için ürün linkleri")
+    args = ap.parse_args()
+    if args.klasor:
+        set_data_dir(args.klasor)
+    if not CONFIG.exists():
+        example = ROOT / "config.example.json"
+        sys.exit(f"{CONFIG} yok. Önce örneği kopyala:  copy config.example.json config.json"
+                 if example.exists() else f"{CONFIG} yok.")
+    cfg = load_json(CONFIG, None)
+    if cfg is None:
+        sys.exit(f"{CONFIG} okunamadı (JSON hatası olabilir).")
+    if args.liste:
+        return cmd_list(cfg)
+    if args.ekle:
+        return cmd_add(cfg, args)
+    if args.kapat or args.ac:
+        return cmd_toggle(cfg, args.kapat or args.ac, bool(args.ac))
+    if args.donustur:
+        new, changed = to_new_config(cfg)
+        if changed:
+            save_json(CONFIG.with_suffix(".json.eski"), cfg)
+            save_json(CONFIG, new)
+            print(f"Dönüştürüldü: {len(new['urunler'])} ürün. Eski dosya: {CONFIG.name}.eski")
+        else:
+            print("Config zaten yeni biçimde.")
+        return
+    if args.test:
+        notify(cfg, "🔔 Test bildirimi", "Fiyat takipçisi çalışıyor.\nBildirimler geliyor.")
+        return
+    KONSOL_SADE = bool(cfg.get("konsol_sade", True))
+    if args.once:
+        check_once(cfg)
+        return
+    keep_awake(True)
+    names = ", ".join(p["ad"] for p in products(cfg) if p.get("aktif", True))
+    log(f"Sürekli takip başladı: {names} — bilgisayar uykuya geçmeyecek (durdurmak için Ctrl+C)")
+    fails = 0
+    try:
+        while True:
+            cfg = load_json(CONFIG, cfg)  # çalışırken config değişikliklerini al
+            KONSOL_SADE = bool(cfg.get("konsol_sade", True))
+            try:
+                check_once(cfg)
+                if fails >= 3:
+                    notify(cfg, "✅ Takip düzeldi", "Kontroller yeniden başarılı.", oncelik=3)
+                fails = 0
+            except Exception as e:
+                fails += 1
+                log(f"HATA ({fails}. üst üste):\n" + traceback.format_exc())
+                if fails == 3:
+                    notify(cfg, "⚠️ Fiyat takibi çalışmıyor",
+                           f"3 kontroldür hata alınıyor: {str(e)[:120]}", oncelik=5)
+            wait, why = next_wait(cfg, load_json(STATE, {}))
+            wait += random.uniform(-15, 15) if why else random.uniform(-30, 30)
+            ozet = load_json(STATE, {}).get("_konsol_ozet", "")
+            nxt = f"{C_DIM}· sonraki ~{wait / 60:.0f} dk{C_RESET}" + (f" {C_YELLOW}⚡ {why}{C_RESET}" if why else "")
+            log(f"Sonraki kontrol ~{wait / 60:.0f} dk sonra" + (f" (hızlı mod: {why})" if why else ""),
+                colored=f"Sonraki kontrol ~{wait / 60:.0f} dk sonra"
+                        + (f" {C_YELLOW}(hızlı mod: {why}){C_RESET}" if why else ""),
+                console=(f"{ozet}  {nxt}" if ozet else nxt) if KONSOL_SADE else None)
+            time.sleep(wait)
+    except KeyboardInterrupt:
+        log("Takip durduruldu.")
+    finally:
+        keep_awake(False)
+
+
+if __name__ == "__main__":
+    main()

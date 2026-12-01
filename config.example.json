@@ -1,0 +1,167 @@
+{
+  "_urunler_aciklama": "Her ürün: id, ad, hedef_fiyat, erken_uyari_fiyat, linkler (Epey/Cimri/Akakçe/Hepsiburada veya mağaza ürün sayfası), isteğe bağlı: zorunlu_kelimeler, haric_kelimeler, min_fiyat, max_fiyat, renkler, sadece_distributor, aktif. Ekleme: python tracker.py --ekle \"Ad\" --hedef 1500 LINK ...",
+  "urunler": [
+    {
+      "id": "iphone17pro-256gb",
+      "ad": "iPhone 17 Pro 256GB",
+      "kisa_ad": "256GB",
+      "hedef_fiyat": 100000,
+      "erken_uyari_fiyat": 102000,
+      "min_fiyat": 40000,
+      "max_fiyat": 300000,
+      "zorunlu_kelimeler": [
+        "17 pro"
+      ],
+      "haric_kelimeler": [
+        "max"
+      ],
+      "renkler": [],
+      "renk_esleme": {
+        "kozmik-turuncu": "Kozmik Turuncu",
+        "turuncu": "Kozmik Turuncu",
+        "abis": "Abis",
+        "derin mavi": "Abis",
+        "mavi": "Abis",
+        "lacivert": "Abis",
+        "gumus": "Gümüş",
+        "gümüş": "Gümüş",
+        "beyaz": "Gümüş",
+        "silver": "Gümüş"
+      },
+      "apple_zam_alarmi": true,
+      "linkler": [
+        "https://www.epey.com/akilli-telefonlar/apple-iphone-17-pro.html",
+        "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-abis-fiyatlari,2508499564",
+        "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-gumus-fiyatlari,2508499565",
+        "https://www.cimri.com/cep-telefonlari/en-ucuz-apple-iphone-17-pro-256gb-kozmik-turuncu-fiyatlari,2508500359",
+        "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-abis-fiyati,1182771123.html",
+        "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-gumus-fiyati,1182771170.html",
+        "https://www.akakce.com/cep-telefonu/en-ucuz-iphone-17-pro-256-gb-kozmik-turuncu-fiyati,1182771168.html"
+      ]
+    },
+    {
+      "id": "spigen-ez-fit-ekran-cami",
+      "ad": "Spigen EZ Fit ekran camı",
+      "kisa_ad": "Cam",
+      "aktif": true,
+      "hedef_fiyat": 1100,
+      "erken_uyari_fiyat": 1250,
+      "min_fiyat": 500,
+      "zorunlu_kelimeler": [
+        "agl07928"
+      ],
+      "sadece_distributor": false,
+      "linkler": [
+        "https://www.akakce.com/ekran-koruyucu/en-ucuz-spigen-iphone-18-pro-17-pro-17-16-pro-ile-uyumlu-cam-kolay-kurulum-glas-tr-ez-fit-2-adet-agl07928-fiyati,1810519188.html"
+      ]
+    }
+  ],
+  "_kart_aciklama": "kartlarim: sahip olduğun / açacağın kartlar (ör. [\"World\"]). Bu kartların kampanya puanı efektif fiyattan düşülür ve alarm buna göre çalışır. Kartın yoksa kampanya sadece bildirimde ipucu olarak yazar. Kampanya listesi resmi sayfalardan 28.11.2026'da alındı.",
+  "kartlarim": [],
+  "kart_kampanyalari": [
+    {
+      "kart": "Bonus",
+      "magaza": "Amazon",
+      "tutar": 1000,
+      "min_tutar": 12000,
+      "bitis": "2026-12-31",
+      "aciklama": "ÖRNEK: Garanti BonusFlaş'tan Hemen Katıl, ilk alışveriş"
+    }
+  ],
+  "_banka_aciklama": "Maximum, Bonus, World, Axess, CardFinans kampanya sayfalarını banka_tarama_saat'te bir tarar. MediaMarkt/Amazon/Hepsiburada/Trendyol/Teknosa/Vatan/Troy/Gürgençler kampanyalarının tutarı otomatik efektif fiyata girer (kart kartlarim'deyse düşülür, değilse ipucu). Yeni kampanya çıkınca bildirim gelir.",
+  "banka_tarama": true,
+  "banka_tarama_saat": 3,
+  "_zam_aciklama": "Apple Türkiye iPhone fiyat listesi değişirse (zam/indirim) ve dolar 7 günde kur_alarm_yuzde kadar yükselirse uyarır.",
+  "zam_alarmi": true,
+  "zam_kontrol_saat": 2,
+  "kur_alarm_yuzde": 3,
+  "kart_ipuclari": true,
+  "_dusus_aciklama": "rekor_dusus_bildirimi true ise: görülen en düşük fiyattan en az bu kadar düşünce de bildirim gelir.",
+  "min_dusus_tl": 250,
+  "min_dusus_yuzde": 0.0,
+  "_haric_aciklama": "Teklif başlığında/satıcısında bunlardan biri geçiyorsa yok sayılır (ör. 'yenilenmiş').",
+  "haric_kelimeler": [
+    "yenilenmiş",
+    "yenilenmis",
+    "refurbished",
+    "outlet",
+    "teşhir",
+    "kılıf",
+    "2. el",
+    "ikinci el"
+  ],
+  "_garanti_aciklama": "sadece_distributor: ithalatçı garantili her zaman elenir. Kabul: güvenilir satıcılar VEYA ilanında 'Distribütör/Apple Türkiye Garantili' yazan pazaryeri satıcıları (pazaryeri_distributor_kabul).",
+  "sadece_distributor": true,
+  "yasakli_saticilar": [
+    "unifone",
+    "ünifone"
+  ],
+  "guvenilir_saticilar": [
+    "MediaMarkt",
+    "Media Markt",
+    "Teknosa",
+    "Vatan",
+    "Amazon",
+    "Turkiye Magaza",
+    "A101",
+    "Troy",
+    "Gürgençler",
+    "Hepsiburada",
+    "Turkcell",
+    "Vodafone",
+    "iStyle",
+    "Apple"
+  ],
+  "pazaryeri_distributor_kabul": true,
+  "_kampanya_gunleri_aciklama": "Bu günlerde bütün gün hizli_aralik_dk ile kontrol edilir.",
+  "kampanya_gunleri": [
+    {
+      "tarih": "2026-12-12",
+      "ad": "12.12 indirimleri"
+    },
+    {
+      "tarih": "2026-12-31",
+      "ad": "Yılbaşı"
+    }
+  ],
+  "_konsol_aciklama": "true: konsolda her tur tek satır (en ucuz fiyat) + bildirimler + hatalar. Ayrıntılar tracker.log dosyasında. false: eski ayrıntılı görünüm.",
+  "konsol_sade": true,
+  "kontrol_araligi_dk": 5,
+  "_hizli_aciklama": "Fiyat düşünce 30 dk boyunca ve 23:50-00:40 arası (kampanyalar gece yarısı başlar) hizli_aralik_dk ile kontrol eder.",
+  "hizli_mod": true,
+  "hizli_aralik_dk": 2,
+  "_link_aciklama": "Hedef alarmında ürün sayfasını tarayıcıda otomatik açar.",
+  "alarmda_linki_ac": true,
+  "_magaza_aciklama": "Epey/Cimri'ye ek olarak MediaMarkt, Vatan, Teknosa, Troy, A101, Amazon sayfalarını doğrudan kontrol eder (gecikmesiz).",
+  "magaza_kontrolu": true,
+  "_hb_aciklama": "Hepsiburada'daki Apple Türkiye garantili ürün sayfalarını doğrudan okur (satıcılar, stok, anlık fiyat). hepsipara_ipucu: Premium + Hepsipay Hepsipara kazancını bildirimde yazar (fiyattan düşmez).",
+  "hepsiburada_kontrolu": true,
+  "hepsipara_ipucu": true,
+  "_taksit_aciklama": "Mağaza sayfalarındaki faizsiz taksit / 0 faizli alışveriş kredisi seçeneklerini bulur, yeni çıkınca bildirir. Faiz avantajı = paranı mevduatta tutsaydın kazanacağın (mevduat_aylik_faiz_yuzde). Fiyattan düşülmez, bildirimde yazar.",
+  "taksit_kontrolu": true,
+  "mevduat_aylik_faiz_yuzde": 3.0,
+  "_akakce_aciklama": "Akakçe'yi de tara (ek mağazalar + kart/puan kampanya notları).",
+  "akakce": true,
+  "_uyelik_aciklama": "Sepette indirim, kupon, MediaMarkt uygulama/CLUB fiyatı her zaman sayılır. Ücretli üyelik (Trendyol Plus) fiyatı true ise alarm için sayılır, false ise sadece bildirimde yazılır.",
+  "ucretli_uyelik_fiyatlari": false,
+  "_ozet_aciklama": "Bu saatlerde 'takip çalışıyor' özeti gelir (sessiz).",
+  "ozet_saatleri": [
+    "09:00",
+    "21:00"
+  ],
+  "bildirim": {
+    "windows": true,
+    "ntfy_konu": "",
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
+    "pc_sessiz_saatler": {
+      "baslangic": "23:00",
+      "bitis": "09:00"
+    },
+    "_pc_sessiz_saatler_aciklama": "Bu saatler arasında PC'den ses çıkmaz (bildirim sessizce Bildirim Merkezi'ne düşer). Telefon (ntfy) normal çalar. Kapatmak için baslangic'i boş bırak.",
+    "_ntfy_aciklama": "Telefona ntfy uygulamasını kur, tahmin edilmesi zor bir konu adına abone ol ve aynı adı buraya yaz."
+  },
+  "rekor_dusus_bildirimi": false,
+  "akakce_min_dk": 10,
+  "_akakce_min_dk_aciklama": "Akakçe hız sınırı koyuyor; en fazla bu kadar dakikada bir taranır, arada son sonuçlar kullanılır."
+}

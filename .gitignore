@@ -1,0 +1,16 @@
+# Kişisel ayar ve veriler (ntfy konusu, kartlar, fiyat geçmişi) — GitHub'a gitmez
+config.json
+config.json.eski
+state.json
+*.tmp
+tracker.log
+fiyat_gecmisi.csv
+*.bak
+*.bak[0-9]
+tracker.py.bak*
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+.claude/
