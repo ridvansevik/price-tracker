@@ -43,6 +43,18 @@ Her ürün kartında gördüklerin:
 
 Kayıtlar sayfanın altında.
 
+**Fiyat yorumu:** Her kartta fiyatın iyi olup olmadığı yazar, ör. "Son 12 günün en düşük fiyatı" ya da "ortalamanın %5 üstünde — acele etme". Yorum, son 30 günün günlük ortanca fiyatlarına göre yapılır; tek seferlik hatalı ilanlar yorumu bozmaz.
+
+**Sahte indirim uyarısı:** Fiyat en az 2 gün %4'ten fazla yükseltilip sonra eski seviyesine indirildiyse kırmızı uyarı çıkar. Bu uyarı bildirime de eklenir.
+
+**Grafik:** Küçük grafiğe tıklayınca büyük grafik açılır. 24 saat / 7 gün / 30 gün / tümü seçilebilir; üzerine gelince o anın fiyatını gösterir.
+
+**Satın aldım:** Ödediğin fiyatı yazarsın. Ürünün takibi durur ve takibe başladığın fiyata göre tasarrufun hesaplanır. Toplam tasarruf üst çubukta görünür. "Geri al" ile takibe devam edebilirsin.
+
+**Stoğa girdi bildirimi:** Tükenmiş bir ürün yeniden satışa çıkınca 🟢 bildirimi gelir. Bir mağaza ürünü en ucuz fiyata yakın bir fiyatla stoğa aldığında da aynı bildirim gelir.
+
+**Otomatik başlatma:** Sayfanın altındaki kutucuğu işaretlersen bilgisayar açılınca panel ve takip arka planda kendiliğinden başlar. Bunun için Windows Başlangıç klasörüne `FiyatTakibi.vbs` eklenir; kutucuğu kaldırınca silinir.
+
 Panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.bat` konsol penceresi açmaz. Kapatmak için paneldeki **Paneli ve takibi kapat** düğmesini kullan. Tarayıcı sekmesini kapatmak takibi durdurmaz.
 
 ## Ürün ekleme

@@ -68,32 +68,48 @@ class Takip:
 TAKIP = Takip()
 
 
-def history(prods, limit=400):
-    """fiyat_gecmisi.csv -> {urun_id: [[zaman, fiyat], ...]} (eski '256GB' satırları iPhone ürününe eşlenir)."""
-    out = {p["id"]: [] for p in prods}
-    alias = {}
-    for p in prods:
-        if p["id"].startswith("iphone17pro-"):
-            alias[p["id"].rsplit("-", 1)[-1].upper()] = p["id"]
-    if not t.HISTORY.exists():
-        return out
-    try:
-        with t.HISTORY.open(encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.reader(f, delimiter=";"))[1:]
-    except OSError:
-        return out
-    for r in rows:
-        if len(r) < 3:
-            continue
-        pid = alias.get(r[1], r[1])
-        if pid in out:
-            try:
-                out[pid].append([r[0], float(r[2])])
-            except ValueError:
-                pass
-    for pid in out:
-        out[pid] = out[pid][-limit:]
+def history(prods, limit=1500):
+    """{urun_id: [[zaman, fiyat], ...]} — saatlik en düşüğe indirilir (grafik için)."""
+    out = {}
+    for pid, pts in t.load_history(prods).items():
+        hourly = {}
+        for d, v in pts:
+            k = d.strftime("%Y-%m-%d %H:00")
+            hourly[k] = min(v, hourly.get(k, v))
+        out[pid] = [[k, v] for k, v in sorted(hourly.items())][-limit:]
     return out
+
+
+# ---------------------------------------------------------------- Windows açılışında otomatik başlatma
+def startup_file():
+    import os
+    appdata = os.environ.get("APPDATA")
+    if not t.WINDOWS or not appdata:
+        return None
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "FiyatTakibi.vbs"
+
+
+def autostart_get():
+    f = startup_file()
+    return bool(f and f.exists())
+
+
+def autostart_set(on):
+    f = startup_file()
+    if not f:
+        raise ValueError("Otomatik başlatma sadece Windows'ta destekleniyor.")
+    if not on:
+        f.unlink(missing_ok=True)
+        return
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe") if exe.name.lower() == "python.exe" else exe
+    here = Path(__file__).resolve()
+    extra = f' --klasor ""{t.DATA}""' if t.DATA != here.parent else ""
+    lines = ['Set s = CreateObject("WScript.Shell")',
+             f's.CurrentDirectory = "{here.parent}"',
+             f's.Run """{pyw}"" ""{here}"" --tarayici-acma{extra}", 0, False']
+    # VBScript ANSI okur; Türkçe karakterli yollar için Windows kod sayfasıyla yaz
+    f.write_text("\n".join(lines) + "\n", encoding="mbcs", errors="replace", newline="\r\n")
 
 
 def log_tail(n=60):
@@ -131,10 +147,13 @@ def durum():
             "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
             "teklifler": st.get("teklifler") or [], "gecmis": hist.get(p["id"], []),
+            "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
         })
     s = dict(TAKIP.status)
     s["calisiyor"] = TAKIP.calisiyor()
+    saved = sum((u["alindi"] or {}).get("tasarruf", 0) for u in items if u["alindi"])
     return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
+            "otobaslat": autostart_get(), "toplam_tasarruf": saved,
             "eski_config": cfg.get("urunler") is None}
 
 
@@ -202,6 +221,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"tamam": True, "id": p["id"]})
             elif path == "/api/urun/guncelle":
                 t.update_product(cfg, d.pop("id", ""), d)
+            elif path == "/api/urun/aldim":
+                t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
+            elif path == "/api/urun/geri_al":
+                t.unmark_bought(cfg, d.get("id", ""))
+            elif path == "/api/otobaslat":
+                autostart_set(bool(d.get("acik")))
             elif path == "/api/urun/sil":
                 t.delete_product(cfg, d.get("id", ""))
             elif path == "/api/kapat":

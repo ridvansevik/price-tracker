@@ -878,6 +878,12 @@ def scrape_direct(cfg, p, state, oos):
         if meta.get("elle") and r.get("satici"):
             seller = r["satici"]
         name = seller + (f" ({meta['pazaryeri']})" if meta.get("pazaryeri") else "")
+        sd = state.setdefault("_stok_durum", {})
+        was = sd.get(url)
+        sd[url] = bool(r["stok"])
+        if was is False and r["stok"] and r.get("efektif"):
+            state.setdefault("_stoga_girdi", []).append(
+                {"urun": p["id"], "satici": name, "fiyat": r["efektif"], "link": url})
         if r["stok"] and cfg.get("taksit_kontrolu", True):
             try:
                 tn, tz = parse_installments(cfg, url, html_cache, r["efektif"])
@@ -1094,7 +1100,68 @@ def check_product(cfg, state, p, akakce, counts):
     return offers
 
 
-def evaluate(cfg, state, p, offers, now):
+def load_history(prods):
+    """fiyat_gecmisi.csv -> {urun_id: [(datetime, fiyat), ...]} (eski '256GB' satırları iPhone ürününe eşlenir)."""
+    out = {x["id"]: [] for x in prods}
+    alias = {x["id"].rsplit("-", 1)[-1].upper(): x["id"] for x in prods if x["id"].startswith("iphone17pro-")}
+    if not HISTORY.exists():
+        return out
+    try:
+        with HISTORY.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f, delimiter=";"))[1:]
+    except OSError:
+        return out
+    for r in rows:
+        if len(r) < 3:
+            continue
+        pid = alias.get(r[1], r[1])
+        if pid in out:
+            try:
+                out[pid].append((datetime.strptime(r[0], "%Y-%m-%d %H:%M"), float(r[2])))
+            except ValueError:
+                pass
+    return out
+
+
+def price_stats(points, cur, now=None):
+    """Fiyat iyi mi? Son 30 günün günlük ortanca fiyatlarıyla karşılaştırır (tek seferlik hatalı ilanlar
+    ortancayı bozmaz); sahte indirimi (önce zam, sonra "indirim") yakalar.
+    Döner: {seviye: iyi|normal|kotu|yok, yorum, sahte?, min30, max30, ort30, gun}."""
+    now = now or datetime.now()
+    samples = {}
+    for t, v in [(t, v) for t, v in points if (now - t).days < 30] + [(now, cur)]:
+        samples.setdefault(t.date(), []).append(v)
+    days = {d: sorted(v)[len(v) // 2] for d, v in sorted(samples.items())}
+    days[now.date()] = cur   # bugünün değeri = şu anki fiyat
+    res = {"seviye": "yok", "yorum": "Fiyat geçmişi birikiyor; 3 gün sonra yorum yapılır"}
+    if len(days) >= 3:
+        past = [v for d, v in days.items() if d != now.date()]
+        mn, mx = min(days.values()), max(days.values())
+        avg = sum(past) / len(past)
+        res.update(min30=mn, max30=mx, ort30=round(avg, 2), gun=len(days))
+        if cur <= min(past) * 0.995:
+            res.update(seviye="iyi", yorum=f"Son {len(days)} günün en düşük fiyatı")
+        elif cur < avg * 0.97:
+            res.update(seviye="iyi", yorum=f"{len(days)} günlük ortalamanın %{(1 - cur / avg) * 100:.0f} altında")
+        elif cur > avg * 1.03:
+            res.update(seviye="kotu", yorum=f"{len(days)} günlük ortalamanın %{(cur / avg - 1) * 100:.0f} üstünde — acele etme")
+        else:
+            res.update(seviye="normal", yorum=f"Ortalama fiyat civarında ({len(days)} gün)")
+        # sahte indirim: son 14 günde en az 2 gün süren zam, sonra zam öncesi fiyata (veya biraz altına) dönüş
+        seq = [(d, v) for d, v in days.items() if (now.date() - d).days < 21]
+        ip = max(range(len(seq)), key=lambda i: seq[i][1])
+        before = seq[:ip]
+        if before and (now.date() - seq[ip][0]).days <= 14:
+            bd, base = min(before, key=lambda x: x[1])
+            high_days = sum(1 for d, v in seq if d > bd and v >= base * 1.04)
+            if seq[ip][1] >= base * 1.04 and high_days >= 2 and seq[ip][1] * 0.98 > cur >= base * 0.995:
+                res["sahte"] = (f"Sahte indirim olabilir: {(now.date() - bd).days} gün önce {tl(base)} idi, "
+                                f"önce {tl(seq[ip][1])} yapılıp geri indirildi")
+                res.update(seviye="normal", yorum="Zamdan önceki fiyata döndü — gerçek indirim değil")
+    return res
+
+
+def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     """En ucuzu bulur, geçmişe yazar, alarm bildirimlerini gönderir. Döner: (özet, renkli özet)."""
     per = state.setdefault("_urun", {})
     first_run = p["id"] not in per
@@ -1134,25 +1201,39 @@ def evaluate(cfg, state, p, offers, now):
     def crossed(th):
         return bool(th) and o["fiyat"] < th and (last is None or last >= th or o["fiyat"] < last)
 
+    stats = price_stats(hist or [], o["fiyat"])
     body = "\n".join(top_lines(offers))
+    extra = "\n".join(x for x in (("⚠️ " + stats["sahte"]) if stats.get("sahte") else "",
+                                   stats["yorum"] if stats["seviye"] != "yok" else "") if x)
+    alarm_body = body + (f"\n{extra}" if extra else "")
     if last and o["fiyat"] < last - 1:
         state["_hizli_son"] = datetime.now().isoformat(timespec="seconds")   # düşüş: bir süre sık kontrol
     if crossed(target):
         notify(cfg, f"🚨 HEDEF! {p['ad']}: {tl(o['fiyat'])}",
-               f"{tl(target)} altına indi — {shop} ({o['kaynak']})\n{body}", o["link"], oncelik=5)
+               f"{tl(target)} altına indi — {shop} ({o['kaynak']})\n{alarm_body}", o["link"], oncelik=5)
         if cfg.get("alarmda_linki_ac", True):
             open_link(o["link"])
     elif crossed(early) and o["fiyat"] >= target:
         notify(cfg, f"👀 Yaklaşıyor: {p['ad']} {tl(o['fiyat'])}",
-               f"{tl(early)} altına indi (hedef {tl(target)}) — {shop}\n{body}", o["link"], oncelik=4)
+               f"{tl(early)} altına indi (hedef {tl(target)}) — {shop}\n{alarm_body}", o["link"], oncelik=4)
     elif lowest and opt(cfg, p, "rekor_dusus_bildirimi", False) and not first_run:
         drop = lowest - o["fiyat"]
         if drop > 0 and drop >= opt(cfg, p, "min_dusus_tl", 0) and drop >= lowest * opt(cfg, p, "min_dusus_yuzde", 0) / 100:
             notify(cfg, f"📉 {p['ad']}: {tl(o['fiyat'])}",
-                   f"Rekor düşüş −{tl(drop)} — {shop}\n{body}", o["link"], oncelik=4)
+                   f"Rekor düşüş −{tl(drop)} — {shop}\n{alarm_body}", o["link"], oncelik=4)
+
+    # stoğa girdi: ürün tamamen tükenmişti / bir mağaza stoğa aldı (en ucuza yakınsa)
+    if back_in_stock and not first_run:
+        notify(cfg, f"🟢 Yeniden satışta: {p['ad']}", f"{tl(o['fiyat'])} — {shop}\n{body}", o["link"], oncelik=4)
+    else:
+        for ev in [e for e in state.get("_stoga_girdi") or [] if e["urun"] == p["id"]]:
+            if ev["fiyat"] <= o["fiyat"] * 1.03 and not first_run:
+                notify(cfg, f"🟢 Stoğa girdi: {p['ad']} — {ev['satici']}",
+                       f"{tl(ev['fiyat'])} (şu an en ucuz {tl(o['fiyat'])})", ev["link"], oncelik=4)
 
     per[p["id"]] = {
         "ad": p["ad"],
+        "analiz": stats,
         "son": o["fiyat"],
         "en_dusuk": min(o["fiyat"], lowest) if lowest else o["fiyat"],
         "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else prev.get("en_dusuk_zaman"),
@@ -1175,8 +1256,9 @@ def check_once(cfg):
     if not prods:
         log("Takip edilecek aktif ürün yok (config.json → urunler).")
         return
+    state["_stoga_girdi"] = []
     akakce = scrape_akakce(cfg, state, prods) if cfg.get("akakce", True) else []
-    counts, results = {}, []
+    counts, results, back = {}, [], set()
     for p in prods:
         try:
             offers = check_product(cfg, state, p, akakce, counts)
@@ -1185,7 +1267,8 @@ def check_once(cfg):
             offers = []
         empty = state.setdefault("_bos_tur", {})
         if offers:
-            empty.pop(p["id"], None)
+            if empty.pop(p["id"], 0) >= 2:
+                back.add(p["id"])
         else:
             empty[p["id"]] = empty.get(p["id"], 0) + 1
             if empty[p["id"]] >= 3:
@@ -1204,12 +1287,13 @@ def check_once(cfg):
         log(f"Banka taraması HATA: {str(e)[:80]}")
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    hist = load_history(prods)
     summary, summary_c, total = [], [], 0
     for p, offers in results:
         if not offers:
             continue
         apply_card_campaigns(cfg, offers, state.get("_oto_kampanyalar", []))
-        s, sc = evaluate(cfg, state, p, offers, now)
+        s, sc = evaluate(cfg, state, p, offers, now, hist.get(p["id"]), p["id"] in back)
         summary.append(s)
         summary_c.append(sc)
         total += len(offers)
@@ -1217,6 +1301,7 @@ def check_once(cfg):
     state["_konsol_ozet"] = " | ".join(re.sub(r"\s*\x1b\[2m\[[^\]]*\]\x1b\[0m", "", x) for x in summary_c)
     log(f"{total} geçerli teklif. " + " | ".join(summary),
         colored=f"{total} geçerli teklif. " + " | ".join(summary_c), console=False if KONSOL_SADE else None)
+    state.pop("_stoga_girdi", None)
     maybe_summary(cfg, state, [r for r in results if r[1]])
     try:
         check_apple_fx(cfg, state, prods)
@@ -1754,6 +1839,37 @@ def update_product(cfg_raw, pid, d):
                 p[k] = str(v).strip()
         save_json(CONFIG, cfg)
         return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def mark_bought(cfg_raw, pid, price):
+    """Ürünü 'satın alındı' yapar: takip durur, ödenen fiyat ve tasarruf kaydedilir."""
+    cfg, _ = to_new_config(cfg_raw)
+    price = _num_or_0(price)
+    if price <= 0:
+        raise ValueError("Ödediğin fiyatı yaz.")
+    for p in cfg["urunler"]:
+        if p.get("id") != pid:
+            continue
+        pts = load_history([p]).get(pid) or []
+        first = pts[0][1] if pts else price
+        top = max([v for _, v in pts] + [price])
+        p["aktif"] = False
+        p["alindi"] = {"fiyat": price, "tarih": datetime.now().strftime("%Y-%m-%d"),
+                       "ilk_fiyat": first, "en_yuksek": top, "tasarruf": round(max(0.0, first - price), 2)}
+        save_json(CONFIG, cfg)
+        return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def unmark_bought(cfg_raw, pid):
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") == pid:
+            p.pop("alindi", None)
+            p["aktif"] = True
+            save_json(CONFIG, cfg)
+            return p
     raise ValueError(f"'{pid}' bulunamadı.")
 
 

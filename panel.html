@@ -100,6 +100,19 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .linkbtn{border:0;background:none;color:var(--muted);padding:7px 0;text-decoration:underline}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:r .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes r{to{transform:rotate(360deg)}}
+.pill.saved{background:var(--good-bg);color:var(--good)}
+.verdict{font-size:13px;padding:5px 9px;border-radius:7px;background:var(--chip)}
+.v-iyi{background:var(--good-bg);color:var(--good)} .v-kotu{background:var(--warn-bg);color:var(--warn)}
+.warn{font-size:13px;padding:6px 9px;border-radius:7px;background:var(--bad-bg);color:var(--bad)}
+.sparkwrap{cursor:zoom-in;border-radius:8px}
+.sparkwrap:hover{background:var(--chip)}
+.card.bought{border-style:dashed}
+.settings{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+#chartDlg{width:min(900px,calc(100vw - 32px))}
+.cbox{position:relative}
+.cbox svg{width:100%;height:auto;display:block}
+.cbox .tip{position:absolute;pointer-events:none;background:var(--text);color:var(--bg);font-size:12px;padding:4px 8px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-120%)}
+.chips button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
 @media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px} }
 </style>
 </head>
@@ -108,6 +121,7 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
   <h1>Fiyat Takibi</h1>
   <span id="pill" class="pill"><span class="dot"></span><span id="pillt">…</span></span>
   <span id="meta" class="meta"></span>
+  <span id="saved" class="pill saved" hidden></span>
   <span class="sp"></span>
   <button id="bNow" title="Beklemeden şimdi bütün ürünleri kontrol et">Şimdi kontrol et</button>
   <button id="bRun"></button>
@@ -119,7 +133,11 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
   <div id="banners"></div>
   <div id="grid" class="grid"></div>
   <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
-  <p style="text-align:center;margin-top:18px"><button id="bQuit" class="danger">Paneli ve takibi kapat</button></p>
+  <div class="settings">
+    <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
+    <span class="sp"></span>
+    <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
+  </div>
 </main>
 
 <dialog id="dlg"><form id="frm" method="dialog">
@@ -169,6 +187,15 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
   </div>
   <div class="fbtn" id="addFoot"><button type="button" class="linkbtn" id="addAdv">Gelişmiş ekleme</button><span class="sp"></span><button type="button" id="addClose">Kapat</button></div>
 </div></dialog>
+<dialog id="chartDlg"><div class="addbox">
+  <div class="top"><h2 id="cTitle" style="flex:1"></h2><button type="button" id="cClose">Kapat</button></div>
+  <div class="chips" id="cRange">
+    <button type="button" data-d="1">24 saat</button><button type="button" data-d="7">7 gün</button>
+    <button type="button" data-d="30">30 gün</button><button type="button" data-d="0">Tümü</button>
+  </div>
+  <div id="cBox" class="cbox"></div>
+  <div id="cInfo" class="kv"></div>
+</div></dialog>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -209,7 +236,20 @@ function spark(points, target) {
     <div class="kv" style="justify-content:space-between;font-size:12px"><span>${esc(first)}</span><span>${esc(last)}</span></div>`;
 }
 
+function boughtCard(u) {
+  const a = u.alindi;
+  return `<div class="card bought">
+    <div class="top"><div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(a.tarih)} tarihinde alındı</div></div></div>
+    <div><div class="price">${TL(a.fiyat)}</div>
+      ${a.tasarruf > 0 ? `<span class="status s-hit">${TL(a.tasarruf)} tasarruf</span>` : '<span class="status s-far">Alındı</span>'}</div>
+    <div class="kv"><span>Takibe başladığında <b>${TL(a.ilk_fiyat)}</b></span><span>Görülen en yüksek <b>${TL(a.en_yuksek)}</b></span></div>
+    <div class="actions"><button data-act="unbuy" data-id="${esc(u.id)}">Geri al (takibe devam)</button>
+      <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
+  </div>`;
+}
+
 function card(u) {
+  if (u.alindi) return boughtCard(u);
   let st = '<span class="status s-far">Henüz fiyat yok</span>';
   if (u.son != null) {
     if (u.hedef_fiyat && u.son < u.hedef_fiyat) st = '<span class="status s-hit">✓ Hedefin altında!</span>';
@@ -228,9 +268,12 @@ function card(u) {
     <div class="kv"><span>Hedef <b>${u.hedef_fiyat ? TL(u.hedef_fiyat) : '—'}</b></span>
       <span>Erken uyarı <b>${u.erken_uyari_fiyat ? TL(u.erken_uyari_fiyat) : '—'}</b></span>
       <span>En düşük <b>${TL(u.en_dusuk)}</b>${u.en_dusuk_zaman ? ' (' + esc(u.en_dusuk_zaman.slice(5)) + ')' : ''}</span></div>
-    ${spark(u.gecmis, u.hedef_fiyat)}
+    ${u.analiz && u.analiz.sahte ? `<div class="warn">⚠️ ${esc(u.analiz.sahte)}</div>` : ''}
+    ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
+    <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
-    <div class="actions"><button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
+    <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
+      <button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
       <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
   </div>`;
 }
@@ -250,7 +293,11 @@ function render() {
   const b = [];
   if (s.son_hata) b.push(`<div class="banner err">Son hata: ${esc(s.son_hata)}</div>`);
   $('#banners').innerHTML = b.join('');
-  $('#grid').innerHTML = data.urunler.length ? data.urunler.map(card).join('')
+  $('#saved').hidden = !data.toplam_tasarruf;
+  $('#saved').textContent = 'Toplam tasarruf: ' + TL(data.toplam_tasarruf);
+  if (document.activeElement !== $('#auto')) $('#auto').checked = data.otobaslat;
+  const items = [...data.urunler].sort((a, b) => (!!a.alindi - !!b.alindi));
+  $('#grid').innerHTML = items.length ? items.map(card).join('')
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
   const pre = $('#log'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
   pre.innerHTML = data.log.map(l => {
@@ -373,6 +420,13 @@ $('#grid').addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]'); if (!el || el.dataset.act === 'toggle') return;
   const u = data.urunler.find(x => x.id === el.dataset.id);
   if (el.dataset.act === 'edit') openForm(u);
+  if (el.dataset.act === 'chart') openChart(u);
+  if (el.dataset.act === 'unbuy') act('/api/urun/geri_al', {id: u.id}, 'Takip yeniden açıldı');
+  if (el.dataset.act === 'buy') {
+    const v = prompt(`"${u.ad}" kaça aldın? (TL)`, Math.round(u.son));
+    if (v === null) return;
+    act('/api/urun/aldim', {id: u.id, fiyat: v.replace(/\./g, '').replace(',', '.')}, 'Hayırlı olsun! Takip durduruldu');
+  }
   if (el.dataset.act === 'del' && confirm(`"${u.ad}" takipten silinsin mi? Fiyat geçmişi dosyada kalır.`))
     act('/api/urun/sil', {id: u.id}, 'Silindi');
 });
@@ -380,6 +434,67 @@ $('#grid').addEventListener('change', ev => {
   const el = ev.target; if (el.dataset.act !== 'toggle') return;
   act('/api/urun/guncelle', {id: el.dataset.id, aktif: el.checked}, el.checked ? 'Takip açıldı' : 'Takip kapatıldı');
 });
+
+// ---- ayarlar
+$('#auto').addEventListener('change', ev => act('/api/otobaslat', {acik: ev.target.checked},
+  ev.target.checked ? 'Bilgisayar açılınca takip kendiliğinden başlayacak' : 'Otomatik başlatma kapatıldı'));
+
+// ---- büyük grafik
+let chartU = null, chartDays = 7;
+function openChart(u) { chartU = u; $('#cTitle').textContent = u.ad; drawChart(); $('#chartDlg').showModal(); }
+$('#cClose').onclick = () => $('#chartDlg').close();
+$('#cRange').onclick = ev => { const b = ev.target.closest('[data-d]'); if (b) { chartDays = +b.dataset.d; drawChart(); } };
+function drawChart() {
+  document.querySelectorAll('#cRange button').forEach(b => b.classList.toggle('on', +b.dataset.d === chartDays));
+  const all = (chartU.gecmis || []).map(p => [new Date(p[0].replace(' ', 'T')), p[1]]);
+  const since = chartDays ? Date.now() - chartDays * 864e5 : 0;
+  const pts = all.filter(p => +p[0] >= since);
+  const box = $('#cBox');
+  if (pts.length < 2) { box.innerHTML = '<p class="meta">Bu aralıkta yeterli veri yok.</p>'; $('#cInfo').innerHTML = ''; return; }
+  const W = 860, H = 300, L = 70, R = 12, T = 12, B = 28;
+  const ys = pts.map(p => p[1]), target = chartU.hedef_fiyat;
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (target && target < lo && target > lo * 0.9) lo = target;
+  const padv = (hi - lo) * 0.08 || hi * 0.01; lo -= padv; hi += padv;
+  const t0 = +pts[0][0], t1 = +pts[pts.length - 1][0];
+  const x = t => L + (t - t0) * (W - L - R) / Math.max(1, t1 - t0);
+  const y = v => T + (hi - v) * (H - T - B) / (hi - lo);
+  let g = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, yy = y(v).toFixed(1);
+    g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${L - 6}" y="${yy}" dy="4" text-anchor="end" font-size="11" fill="var(--muted)">${nf.format(Math.round(v))}</text>`;
+  }
+  const fmt = d => d.toLocaleDateString('tr-TR', {day: '2-digit', month: '2-digit'}) + (chartDays === 1 ? ' ' + d.toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : '');
+  for (let i = 0; i <= 4; i++) {
+    const t = t0 + (t1 - t0) * i / 4;
+    g += `<text x="${x(t).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}" font-size="11" fill="var(--muted)">${fmt(new Date(t))}</text>`;
+  }
+  if (target && target >= lo && target <= hi)
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(target).toFixed(1)}" y2="${y(target).toFixed(1)}" stroke="var(--good)" stroke-dasharray="5 4"/><text x="${W - R}" y="${y(target).toFixed(1)}" dy="-4" text-anchor="end" font-size="11" fill="var(--good)">hedef ${TL(target)}</text>`;
+  // basamaklı çizgi: fiyat bir sonraki ölçüme kadar aynı kalır
+  let d = '';
+  pts.forEach((p, i) => { const X = x(+p[0]).toFixed(1), Y = y(p[1]).toFixed(1); d += i ? `H${X}V${Y}` : `M${X} ${Y}`; });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Fiyat grafiği">${g}
+    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/>
+    <line id="cx" y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>
+    <circle id="cd" r="4" fill="var(--accent)" visibility="hidden"/></svg><div class="tip" id="ctip" hidden></div>`;
+  const svg = box.querySelector('svg');
+  svg.onmousemove = ev => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width;
+    let best = 0;
+    pts.forEach((p, i) => { if (Math.abs(x(+p[0]) - mx) < Math.abs(x(+pts[best][0]) - mx)) best = i; });
+    const p = pts[best], X = x(+p[0]), Y = y(p[1]);
+    $('#cx').setAttribute('x1', X); $('#cx').setAttribute('x2', X); $('#cx').setAttribute('visibility', 'visible');
+    $('#cd').setAttribute('cx', X); $('#cd').setAttribute('cy', Y); $('#cd').setAttribute('visibility', 'visible');
+    const tip = $('#ctip'); tip.hidden = false;
+    tip.style.left = (X * r.width / W) + 'px'; tip.style.top = (Y * r.height / H) + 'px';
+    tip.textContent = `${TL(p[1])} · ${p[0].toLocaleString('tr-TR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'})}`;
+  };
+  svg.onmouseleave = () => { $('#ctip').hidden = true; $('#cx').setAttribute('visibility', 'hidden'); $('#cd').setAttribute('visibility', 'hidden'); };
+  const a = chartU.analiz || {};
+  $('#cInfo').innerHTML = `<span>Bu aralıkta en düşük <b>${TL(Math.min(...ys))}</b></span><span>en yüksek <b>${TL(Math.max(...ys))}</b></span>`
+    + (a.ort30 ? `<span>30 günlük ortalama <b>${TL(a.ort30)}</b></span>` : '') + `<span>${esc(a.yorum || '')}</span>`;
+}
 
 refresh();
 setInterval(refresh, 4000);
