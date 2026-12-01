@@ -387,9 +387,15 @@ def scrape_akakce(cfg, state, prods):
     cached = [o for c in fresh.values() for o in c["offers"]]
     if not jobs:
         return []
-    if host_paused(state, "akakce.com") or now - state.get("_akakce_son", 0) < float(cfg.get("akakce_min_dk", 10)) * 60:
+    if host_paused(state, "akakce.com"):
         return cached
-    state["_akakce_son"] = now
+    if now - state.get("_akakce_son", 0) < float(cfg.get("akakce_min_dk", 10)) * 60:
+        # hız sınırı yüzünden bekleme süresi: sadece hiç okunmamış (yeni eklenen) linkleri hemen oku
+        jobs = [(u, p) for u, p in jobs if u not in fresh]
+        if not jobs:
+            return cached
+    else:
+        state["_akakce_son"] = now
     offers, done = [], set()
     for url, p in jobs:
         color = norm_color(p, re.sub(r".*/en-ucuz-|-fiyati.*", "", url) if p.get("renk_esleme") else "")
@@ -1177,8 +1183,16 @@ def check_once(cfg):
         except Exception as e:
             log(f"[{p['id']}] HATA: {str(e)[:120]}\n" + traceback.format_exc())
             offers = []
-        if not offers:
-            log(f"HATA: {p['ad']} için geçerli teklif bulunamadı (linkleri / zorunlu_kelimeler / min-max fiyatı kontrol et)")
+        empty = state.setdefault("_bos_tur", {})
+        if offers:
+            empty.pop(p["id"], None)
+        else:
+            empty[p["id"]] = empty.get(p["id"], 0) + 1
+            if empty[p["id"]] >= 3:
+                log(f"HATA: {p['ad']} için {empty[p['id']]} turdur geçerli teklif bulunamadı "
+                    "(linkleri / zorunlu_kelimeler / min-max fiyatı kontrol et)")
+            else:
+                log(f"{p['ad']}: bu turda teklif yok, sonraki turda tekrar denenecek")
         results.append((p, offers))
     health_check(cfg, state, counts)
     if not any(offers for _, offers in results):
