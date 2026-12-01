@@ -94,6 +94,8 @@ Kutucuk kapalıyken panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.
 4. Hedef fiyatı yaz ya da "%10 düşük" gibi bir öneriye tıkla. Boş bırakırsan fiyat her düştüğünde haber verilir.
 5. **Takibe al**'a bas.
 
+**Mağaza sayfasından tek tıkla:** Panelin altındaki **📌 Fiyatı takip et** düğmesini tarayıcının yer imleri çubuğuna sürükle (çubuk görünmüyorsa Ctrl+Shift+B). Bir mağazada ürün sayfasındayken bu yer imine tıklayınca panel o ürünle açılır; hedef fiyatı seçip **Takibe al**'a basarsın. Eklenti kurmak gerekmez.
+
 Aksesuar ve hatalı ilanları elemek için makul fiyat aralığı otomatik ayarlanır. Yanlış ürünler gelirse kartta **Düzenle → Gelişmiş ayarlar**'dan düzeltebilirsin.
 
 **Komut satırından:** Ürünün Epey, Cimri, Akakçe, Hepsiburada ya da mağaza sayfası linklerini sona yaz.

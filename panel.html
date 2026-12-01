@@ -139,6 +139,7 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .bpick{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:40vh;overflow:auto}
 .bpick label{display:flex;gap:8px;align-items:center;font-weight:500;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
 .bpick label span{margin-left:auto}
+.bm{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
 .phone{display:flex;flex-direction:column;gap:8px;width:100%}
 .phone .info{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:13px}
 .phone .big{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:1px;color:var(--text)}
@@ -172,6 +173,11 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
     <span class="sp"></span>
     <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
+  </div>
+  <div class="settings" id="bmBox">
+    <a id="bmLink" class="bm" href="#" title="Yer imleri çubuğuna sürükle">📌 Fiyatı takip et</a>
+    <span class="meta">Bu düğmeyi tarayıcının yer imleri çubuğuna sürükle. Sonra herhangi bir mağazada ürün sayfasındayken
+      ona tıkla: panel o ürünle açılır, hedef fiyatı yazıp takibe alırsın. (Yer imleri çubuğu görünmüyorsa Ctrl+Shift+B)</span>
   </div>
   <div class="settings" id="phoneBox" hidden>
     <div class="phone">
@@ -667,6 +673,18 @@ function drawChart() {
   $('#cInfo').innerHTML = `<span>Bu aralıkta en düşük <b>${TL(Math.min(...ys))}</b></span><span>en yüksek <b>${TL(Math.max(...ys))}</b></span>`
     + (a.ort30 ? `<span>30 günlük ortalama <b>${TL(a.ort30)}</b></span>` : '') + `<span>${esc(a.yorum || '')}</span>`;
 }
+
+// ---- "Fiyatı takip et" yer imi: ürün sayfasından panele link gönderir
+$('#bmLink').href = "javascript:(()=>{window.open('" + location.origin + "/?ekle='+encodeURIComponent(location.href),'fiyat_takibi')})()";
+$('#bmLink').onclick = ev => { ev.preventDefault(); toast('Tıklama değil: düğmeyi yer imleri çubuğuna sürükle'); };
+(function fromBookmark() {
+  const u = new URLSearchParams(location.search).get('ekle');
+  if (!u) return;
+  history.replaceState(null, '', '/');
+  openAdd();
+  $('#q').value = u;
+  $('#qf').requestSubmit();
+})();
 
 refresh();
 setInterval(refresh, 4000);
