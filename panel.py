@@ -76,10 +76,10 @@ class Takip:
 TAKIP = Takip()
 
 
-def history(prods, limit=1500):
+def history(raw, limit=1500):
     """{urun_id: [[zaman, fiyat], ...]} — saatlik en düşüğe indirilir (grafik için)."""
     out = {}
-    for pid, pts in t.load_history(prods).items():
+    for pid, pts in raw.items():
         hourly = {}
         for d, v in pts:
             k = d.strftime("%Y-%m-%d %H:00")
@@ -312,7 +312,8 @@ def durum():
     state = t.load_json(t.STATE, {})
     t.migrate_state(cfg, state, prods)
     per = state.get("_urun") or {}
-    hist = history(prods)
+    raw = t.load_history(prods)
+    hist = history(raw)
     items = []
     for p in prods:
         st = per.get(p["id"]) or {}
@@ -331,12 +332,15 @@ def durum():
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
             "teklifler": st.get("teklifler") or [], "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
+            "bekle": None if p.get("alindi") or st.get("son") is None else
+            t.wait_advice(cfg, p, raw.get(p["id"]) or [], st["son"], st.get("analiz") or {}),
         })
     s = dict(TAKIP.status)
     s["calisiyor"] = TAKIP.calisiyor()
     saved = sum((u["alindi"] or {}).get("tasarruf", 0) for u in items if u["alindi"])
     return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
             "otobaslat": autostart_get(), "toplam_tasarruf": saved,
+            "sepetler": [t.basket_status(cfg, state, b) for b in t.baskets(cfg)],
             "eski_config": cfg.get("urunler") is None}
 
 
@@ -477,6 +481,10 @@ class Handler(BaseHTTPRequestHandler):
                 autostart_set(bool(d.get("acik")))
             elif path == "/api/urun/sil":
                 t.delete_product(cfg, d.get("id", ""))
+            elif path == "/api/sepet/kaydet":
+                t.save_basket(cfg, d)
+            elif path == "/api/sepet/sil":
+                t.delete_basket(cfg, d.get("id", ""))
             elif path == "/api/telefon":
                 acik = bool(d.get("acik"))
                 if acik != ERISIM.ag_acik():

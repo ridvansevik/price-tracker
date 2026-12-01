@@ -23,7 +23,7 @@ import sys
 import time
 import traceback
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
@@ -1283,6 +1283,199 @@ def price_stats(points, cur, now=None):
     return res
 
 
+# ---------------------------------------------------------------- kampanya takvimi / "beklesem mi?"
+def _nth_weekday(y, m, wd, n):
+    """Ayın n. haftanın günü (wd: 0=Pazartesi ... 6=Pazar)."""
+    d = date(y, m, 1)
+    d += timedelta(days=(wd - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def campaign_days(cfg, year):
+    """Türkiye'deki büyük indirim dönemleri: [(başlangıç, bitiş, ad)]. Kampanyalar genelde
+    asıl günden önce başladığı için pencere olarak verilir. config.json → kampanya_gunleri listesindeki
+    günler de eklenir (o günlerde sık kontrol de yapılır): [{"ad": "Bahar indirimi", "tarih": "2027-04-20"}],
+    isteğe bağlı "once_gun" / "sonra_gun" ile pencere genişletilir."""
+    black_friday = _nth_weekday(year, 11, 3, 4) + timedelta(days=1)
+    ev = [(date(year, 2, 14), 7, 0, "Sevgililer Günü"),
+          (_nth_weekday(year, 5, 6, 2), 7, 0, "Anneler Günü"),
+          (_nth_weekday(year, 6, 6, 3), 7, 0, "Babalar Günü"),
+          (date(year, 9, 1), 14, 7, "Okula dönüş"),
+          (date(year, 9, 9), 1, 1, "9.9"),
+          (date(year, 10, 10), 1, 1, "10.10"),
+          (date(year, 11, 11), 2, 1, "11.11"),
+          (black_friday, 7, 3, "Efsane Cuma / Black Friday"),
+          (date(year, 12, 12), 1, 1, "12.12"),
+          (date(year, 12, 31), 10, 0, "Yılbaşı")]
+    for x in cfg.get("kampanya_gunleri") or []:
+        try:
+            d = datetime.strptime(x["tarih"], "%Y-%m-%d").date()
+        except (KeyError, ValueError, TypeError):
+            continue
+        if d.year == year:
+            ev.append((d, int(x.get("once_gun", 0)), int(x.get("sonra_gun", 0)), x.get("ad") or x["tarih"]))
+    return sorted((d - timedelta(days=b), d + timedelta(days=a), n) for d, b, a, n in ev)
+
+
+def wait_advice(cfg, p, points, cur, stats, now=None):
+    """Kampanya takvimine ve ürünün geçmiş kampanyalardaki fiyatına bakıp öneri verir.
+    Döner: {tavsiye: bekle|simdi|bilgi, metin} ya da None (hedefin altındaysa öneriye gerek yok)."""
+    now = now or datetime.now()
+    today = now.date()
+    target = float(p.get("hedef_fiyat") or 0)
+    if cur is None or (target and cur < target):
+        return None
+    events = campaign_days(cfg, today.year - 1) + campaign_days(cfg, today.year) + campaign_days(cfg, today.year + 1)
+    horizon = int(cfg.get("bekle_ufku_gun", 21))
+
+    # bu ürün geçmiş kampanyalarda ne kadar düştü?
+    past = None
+    for st, en, name in events:
+        if en >= today:
+            break
+        base = sorted(v for t, v in points if st - timedelta(days=14) <= t.date() < st)
+        low = [v for t, v in points if st <= t.date() <= en]
+        if len(base) >= 3 and low:
+            med = base[len(base) // 2]
+            pct = (1 - min(low) / med) * 100
+            past = (name, pct)
+    past_note = ""
+    if past:
+        past_note = (f" Bu ürün geçen kampanyada ({past[0]}) %{past[1]:.0f} düşmüştü." if past[1] >= 2
+                     else f" Bu ürünün fiyatı geçen kampanyada ({past[0]}) pek değişmemişti.")
+
+    cur_ev = next(((st, en, n) for st, en, n in events if st <= today <= en), None)
+    if cur_ev:
+        return {"tavsiye": "simdi", "metin": f"Şu an kampanya dönemi: {cur_ev[2]} (son gün {cur_ev[1].strftime('%d.%m')})."
+                f" Düşüşler genelde bu günlerde olur; bildirimleri takip et.{past_note}"}
+    nxt = next(((st, en, n) for st, en, n in events if st > today), None)
+    if not nxt:
+        return None
+    days = (nxt[0] - today).days
+    if days <= horizon:
+        if stats.get("seviye") == "iyi":
+            return {"tavsiye": "bilgi", "metin": f"Sıradaki kampanya {days} gün sonra ({nxt[2]}), ama fiyat şu an zaten iyi."
+                    f" Beklersen daha da düşebilir; bu fiyat da geri gelmeyebilir.{past_note}"}
+        return {"tavsiye": "bekle", "metin": f"Sıradaki kampanya {days} gün sonra ({nxt[2]}). Kampanya günlerinde fiyatlar"
+                f" genelde düşer; acil değilse bekle.{past_note}"}
+    if past and past[1] >= 2:
+        return {"tavsiye": "bilgi", "metin": f"Yakında büyük kampanya yok (sıradaki: {nxt[2]}, {days} gün sonra).{past_note}"}
+    return {"tavsiye": "bilgi", "metin": f"Yakında büyük kampanya yok (sıradaki: {nxt[2]}, {days} gün sonra);"
+            " beklemek için bilinen bir sebep yok."}
+
+
+# ---------------------------------------------------------------- sepet hedefi
+def baskets(cfg):
+    return [b for b in cfg.get("sepetler") or [] if b.get("urunler")]
+
+
+def basket_status(cfg, state, b):
+    """Sepetteki ürünlerin şu anki en ucuz fiyatları, toplam ve hepsini tek mağazadan almanın maliyeti."""
+    prods = {p["id"]: p for p in products(cfg)}
+    per = state.get("_urun") or {}
+    items, missing, total = [], [], 0.0
+    for pid in b.get("urunler") or []:
+        p = prods.get(pid)
+        if not p:
+            continue
+        st = per.get(pid) or {}
+        if p.get("alindi"):
+            items.append({"id": pid, "ad": p["ad"], "alindi": True, "fiyat": p["alindi"]["fiyat"]})
+            continue
+        if st.get("son") is None:
+            missing.append(p["ad"])
+            items.append({"id": pid, "ad": p["ad"], "fiyat": None})
+            continue
+        total += st["son"]
+        items.append({"id": pid, "ad": p["ad"], "fiyat": st["son"], "satici": st.get("satici"), "link": st.get("link"),
+                      "teklifler": st.get("teklifler") or []})
+    # tek mağaza: her üründe aynı satıcı varsa (kargo bir kez ödenir)
+    live = [i for i in items if i.get("fiyat") is not None and not i.get("alindi")]
+    single = None
+    if len(live) >= 2 and not missing:
+        shops = None
+        per_item = []
+        for i in live:
+            m = {}
+            for o in i["teklifler"]:
+                k = squash(o["satici"])
+                if k not in m or o["fiyat"] < m[k]["fiyat"]:
+                    m[k] = o
+            per_item.append(m)
+            shops = set(m) if shops is None else shops & set(m)
+        for k in shops or ():
+            os_ = [m[k] for m in per_item]
+            ks = [o.get("kargo") or 0 for o in os_ if (o.get("kargo") or 0) > 0]
+            tot = sum(o["fiyat"] for o in os_) - (sum(ks) - max(ks) if ks else 0)
+            if not single or tot < single["toplam"]:
+                single = {"satici": os_[0]["satici"], "toplam": round(tot, 2),
+                          "kargo_tasarrufu": round(sum(ks) - max(ks), 2) if ks else 0}
+    hedef = float(b.get("hedef") or 0)
+    return {"id": b["id"], "ad": b.get("ad") or b["id"], "aktif": b.get("aktif", True), "hedef": hedef,
+            "urunler": [{k: v for k, v in i.items() if k != "teklifler"} for i in items],
+            "toplam": round(total, 2), "eksik": missing, "tek_magaza": single,
+            "hedefte": bool(hedef and not missing and live and total < hedef)}
+
+
+def check_baskets(cfg, state):
+    """Sepet toplamı hedefin altına inince tek bildirim; daha da düşerse (%1+) tekrar; hedefin üstüne çıkınca sıfırlanır."""
+    mem = state.setdefault("_sepet", {})
+    for b in baskets(cfg):
+        if not b.get("aktif", True) or not b.get("hedef"):
+            continue
+        s = basket_status(cfg, state, b)
+        if s["eksik"] or not any(i.get("fiyat") is not None and not i.get("alindi") for i in s["urunler"]):
+            continue
+        m = mem.setdefault(b["id"], {})
+        m["toplam"] = s["toplam"]
+        if not s["hedefte"]:
+            m.pop("bildirilen", None)
+            continue
+        if m.get("bildirilen") and s["toplam"] >= m["bildirilen"] * 0.99:
+            continue
+        lines = [f"• {i['ad']}: {tl(i['fiyat'])}" + (f" — {i['satici']}" if i.get("satici") else "")
+                 for i in s["urunler"] if i.get("fiyat") is not None and not i.get("alindi")]
+        if s["tek_magaza"]:
+            tm = s["tek_magaza"]
+            lines.append(f"Hepsi tek mağazadan ({tm['satici']}): {tl(tm['toplam'])}"
+                         + (f" (tek kargo, {tl(tm['kargo_tasarrufu'])} tasarruf)" if tm["kargo_tasarrufu"] else ""))
+        notify(cfg, f"🛒 Sepet hedefi! {s['ad']}: {tl(s['toplam'])}",
+               f"{tl(s['hedef'])} altına indi\n" + "\n".join(lines), oncelik=5)
+        m["bildirilen"] = s["toplam"]
+
+
+def save_basket(cfg_raw, d):
+    """Sepet ekler ya da (id verilirse) günceller. d: ad, urunler [id], hedef, aktif."""
+    cfg, _ = to_new_config(cfg_raw)
+    ids = {p["id"] for p in cfg["urunler"]}
+    items = [x for x in d.get("urunler") or [] if x in ids]
+    if len(items) < 2:
+        raise ValueError("Sepete en az 2 ürün seç.")
+    ad = (d.get("ad") or "").strip() or "Sepet"
+    lst = cfg.setdefault("sepetler", [])
+    bid = d.get("id")
+    b = next((x for x in lst if x.get("id") == bid), None) if bid else None
+    if b is None:
+        base = slug(ad) or "sepet"
+        bid, n = base, 2
+        while any(x.get("id") == bid for x in lst):
+            bid, n = f"{base}-{n}", n + 1
+        b = {"id": bid}
+        lst.append(b)
+    b.update(ad=ad, urunler=items, hedef=_num_or_0(d.get("hedef")), aktif=bool(d.get("aktif", True)))
+    save_json(CONFIG, cfg)
+    return b
+
+
+def delete_basket(cfg_raw, bid):
+    cfg, _ = to_new_config(cfg_raw)
+    before = len(cfg.get("sepetler") or [])
+    cfg["sepetler"] = [b for b in cfg.get("sepetler") or [] if b.get("id") != bid]
+    if len(cfg["sepetler"]) == before:
+        raise ValueError(f"'{bid}' sepeti bulunamadı.")
+    save_json(CONFIG, cfg)
+
+
 def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     """En ucuzu bulur, geçmişe yazar, alarm bildirimlerini gönderir. Döner: (özet, renkli özet)."""
     per = state.setdefault("_urun", {})
@@ -1325,8 +1518,10 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
 
     stats = price_stats(hist or [], o["fiyat"])
     body = "\n".join(top_lines(offers))
+    adv = wait_advice(cfg, p, hist or [], o["fiyat"], stats)
     extra = "\n".join(x for x in (("⚠️ " + stats["sahte"]) if stats.get("sahte") else "",
-                                   stats["yorum"] if stats["seviye"] != "yok" else "") if x)
+                                   stats["yorum"] if stats["seviye"] != "yok" else "",
+                                   ("📅 " + adv["metin"]) if adv and adv["tavsiye"] != "bilgi" else "") if x)
     alarm_body = body + (f"\n{extra}" if extra else "")
     if last and o["fiyat"] < last - 1:
         state["_hizli_son"] = datetime.now().isoformat(timespec="seconds")   # düşüş: bir süre sık kontrol
@@ -1426,6 +1621,10 @@ def check_once(cfg):
     log(f"{total} geçerli teklif. " + " | ".join(summary),
         colored=f"{total} geçerli teklif. " + " | ".join(summary_c), console=False if KONSOL_SADE else None)
     state.pop("_stoga_girdi", None)
+    try:
+        check_baskets(cfg, state)
+    except Exception as e:
+        log(f"Sepet kontrolü HATA: {str(e)[:80]}")
     maybe_summary(cfg, state, [r for r in results if r[1]])
     try:
         check_apple_fx(cfg, state, prods)
@@ -2003,6 +2202,9 @@ def delete_product(cfg_raw, pid):
     cfg["urunler"] = [p for p in cfg["urunler"] if p.get("id") != pid]
     if len(cfg["urunler"]) == before:
         raise ValueError(f"'{pid}' bulunamadı.")
+    for b in cfg.get("sepetler") or []:
+        b["urunler"] = [x for x in b.get("urunler") or [] if x != pid]
+    cfg["sepetler"] = [b for b in cfg.get("sepetler") or [] if len(b["urunler"]) >= 2]
     save_json(CONFIG, cfg)
     state = load_json(STATE, {})
     (state.get("_urun") or {}).pop(pid, None)

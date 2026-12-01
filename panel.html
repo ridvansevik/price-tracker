@@ -125,12 +125,24 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .risky{font-size:12px;color:var(--muted);border-top:1px dashed var(--line);padding-top:6px}
 .risky summary{cursor:pointer;color:var(--warn)}
 .risky a{color:var(--muted)}
+.v-bekle{background:var(--warn-bg);color:var(--warn)} .v-simdi{background:var(--good-bg);color:var(--good)}
+.baskets{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px;margin-bottom:14px}
+.bhead{display:flex;align-items:center;gap:10px;margin:0 0 10px}
+.bhead h2{font-size:15px;margin:0}
+.bitems{list-style:none;margin:0;padding:0;font-size:13px}
+.bitems li{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
+.bitems li span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bitems li b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.bitems .done{color:var(--muted);text-decoration:line-through}
+.bpick{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:40vh;overflow:auto}
+.bpick label{display:flex;gap:8px;align-items:center;font-weight:500;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
+.bpick label span{margin-left:auto}
 .phone{display:flex;flex-direction:column;gap:8px;width:100%}
 .phone .info{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:13px}
 .phone .big{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:1px;color:var(--text)}
 .phone code{font-size:15px;background:var(--chip);padding:3px 8px;border-radius:6px;user-select:all}
 @media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px}
-  header{position:static} .bar{padding:10px 12px;gap:8px} .bar .meta{flex-basis:100%;order:5} main{padding:12px}
+  header{position:static} .bhead .meta{display:none} .bar{padding:10px 12px;gap:8px} .bar .meta{flex-basis:100%;order:5} main{padding:12px}
   #bTest{display:none} button{padding:8px 11px} }
 </style>
 </head>
@@ -149,6 +161,9 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 
 <main>
   <div id="banners"></div>
+  <div class="bhead" id="bHead" hidden><h2>🛒 Sepetler</h2><span class="meta">Toplamı hedefin altına inince tek bildirim gelir</span><span class="sp"></span>
+    <button id="bBasket">+ Sepet oluştur</button></div>
+  <div id="baskets" class="baskets"></div>
   <div id="grid" class="grid"></div>
   <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
   <div class="settings" id="localSettings">
@@ -219,6 +234,17 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
     <div class="fbtn"><button type="button" id="pBack">Geri</button><button type="button" class="primary" id="pAdd">Takibe al</button></div>
   </div>
   <div class="fbtn" id="addFoot"><button type="button" class="linkbtn" id="addAdv">Gelişmiş ekleme</button><span class="sp"></span><button type="button" id="addClose">Kapat</button></div>
+</div></dialog>
+<dialog id="basketDlg"><div class="addbox">
+  <h2 id="bTitle">Sepet oluştur</h2>
+  <p class="meta" style="margin:0">Birlikte almak istediğin ürünleri seç. Toplam fiyat hedefin altına inince haber veririz.</p>
+  <label>Sepet adı <input id="bName" type="text" placeholder="ör. Telefon + aksesuarlar"></label>
+  <ul id="bPick" class="bpick"></ul>
+  <div class="meta">Şu anki toplam: <b id="bSum">—</b></div>
+  <label>Hedef toplam <input id="bTarget" type="number" min="0" step="1" placeholder="ör. 115000"></label>
+  <div class="chips" id="bChips"></div>
+  <div id="bErr" class="ferr"></div>
+  <div class="fbtn"><button type="button" id="bCancel">Vazgeç</button><button type="button" class="primary" id="bSave">Kaydet</button></div>
 </div></dialog>
 <dialog id="chartDlg"><div class="addbox">
   <div class="top"><h2 id="cTitle" style="flex:1"></h2><button type="button" id="cClose">Kapat</button></div>
@@ -313,12 +339,32 @@ function card(u) {
       <span>En düşük <b>${TL(u.en_dusuk)}</b>${u.en_dusuk_zaman ? ' (' + esc(u.en_dusuk_zaman.slice(5)) + ')' : ''}</span></div>
     ${u.analiz && u.analiz.sahte ? `<div class="warn">⚠️ ${esc(u.analiz.sahte)}</div>` : ''}
     ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
+    ${u.bekle ? `<div class="verdict v-${esc(u.bekle.tavsiye)}">📅 ${esc(u.bekle.metin)}</div>` : ''}
     <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
     ${risky}
     <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
       <button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
       <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
+  </div>`;
+}
+
+function basketCard(b) {
+  const items = b.urunler.map(i => `<li><span class="${i.alindi ? 'done' : ''}">${esc(i.ad)}${i.satici ? ` <span class="meta">· ${esc(i.satici)}</span>` : ''}</span>
+      <b>${i.alindi ? 'alındı' : TL(i.fiyat)}</b></li>`).join('');
+  let st = '<span class="status s-far">Hedef yok</span>';
+  if (b.eksik.length) st = `<span class="status s-far">Fiyat bekleniyor: ${esc(b.eksik.join(', '))}</span>`;
+  else if (b.hedefte) st = '<span class="status s-hit">✓ Hedefin altında!</span>';
+  else if (b.hedef) st = `<span class="status s-far">Hedefe ${TL(b.toplam - b.hedef)} kaldı</span>`;
+  const tm = b.tek_magaza;
+  return `<div class="card">
+    <div class="top"><div class="name">🛒 ${esc(b.ad)}</div></div>
+    <div><div class="price">${TL(b.toplam)}</div>${st}</div>
+    <div class="kv"><span>Hedef <b>${b.hedef ? TL(b.hedef) : '—'}</b></span></div>
+    <ul class="bitems">${items}</ul>
+    ${tm ? `<div class="meta">Hepsi tek mağazadan (${esc(tm.satici)}): <b>${TL(tm.toplam)}</b>${tm.kargo_tasarrufu ? ` · tek kargo, ${TL(tm.kargo_tasarrufu)} tasarruf` : ''}</div>` : ''}
+    <div class="actions"><button data-bact="edit" data-id="${esc(b.id)}">Düzenle</button>
+      <button class="danger" data-bact="del" data-id="${esc(b.id)}">Sil</button></div>
   </div>`;
 }
 
@@ -350,6 +396,9 @@ function render() {
     $('#phonePin').textContent = ph.pin;
     $('#phoneSess').textContent = ph.oturum ? ph.oturum + ' cihaz giriş yaptı' : '';
   }
+  const sepet = data.sepetler || [];
+  $('#bHead').hidden = data.urunler.filter(u => !u.alindi).length < 2 && !sepet.length;
+  $('#baskets').innerHTML = sepet.map(basketCard).join('');
   const items = [...data.urunler].sort((a, b) => (!!a.alindi - !!b.alindi));
   $('#grid').innerHTML = items.length ? items.map(card).join('')
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
@@ -505,6 +554,52 @@ $('#phoneOn').addEventListener('change', async ev => {
 $('#bPin').addEventListener('click', () => {
   if (confirm('Yeni PIN üretilsin mi? Giriş yapmış telefonlar yeniden PIN girmek zorunda kalır.'))
     act('/api/telefon/pin', {}, 'Yeni PIN oluşturuldu');
+});
+
+// ---- sepetler
+let basketId = null;
+function basketSum() {
+  let sum = 0, miss = 0;
+  document.querySelectorAll('#bPick input:checked').forEach(c => {
+    const u = data.urunler.find(x => x.id === c.value);
+    if (u && u.son != null && !u.alindi) sum += u.son; else if (u && !u.alindi) miss++;
+  });
+  $('#bSum').textContent = sum ? TL(sum) + (miss ? ` (+${miss} ürünün fiyatı yok)` : '') : '—';
+  $('#bChips').innerHTML = sum ? [5, 10, 15].map(p => {
+    const v = Math.round(sum * (1 - p / 100) / 10) * 10;
+    return `<button type="button" data-v="${v}">%${p} düşük: ${TL(v)}</button>`;
+  }).join('') : '';
+}
+function openBasket(b) {
+  basketId = b ? b.id : null;
+  $('#bTitle').textContent = b ? 'Sepeti düzenle' : 'Sepet oluştur';
+  $('#bName').value = b ? b.ad : '';
+  $('#bTarget').value = b && b.hedef ? b.hedef : '';
+  $('#bErr').textContent = '';
+  const chosen = new Set(b ? b.urunler.map(i => i.id) : []);
+  $('#bPick').innerHTML = data.urunler.filter(u => !u.alindi || chosen.has(u.id)).map(u => `<li><label>
+      <input type="checkbox" value="${esc(u.id)}" ${chosen.has(u.id) ? 'checked' : ''}> ${esc(u.ad)}
+      <span class="meta">${u.alindi ? 'alındı' : TL(u.son)}</span></label></li>`).join('');
+  basketSum();
+  $('#basketDlg').showModal();
+}
+$('#bBasket').onclick = () => openBasket(null);
+$('#bPick').addEventListener('change', basketSum);
+$('#bChips').onclick = ev => { const b = ev.target.closest('[data-v]'); if (b) $('#bTarget').value = b.dataset.v; };
+$('#bCancel').onclick = () => $('#basketDlg').close();
+$('#bSave').onclick = async () => {
+  const ids = [...document.querySelectorAll('#bPick input:checked')].map(c => c.value);
+  try {
+    await api('/api/sepet/kaydet', {id: basketId, ad: $('#bName').value, urunler: ids, hedef: $('#bTarget').value});
+    $('#basketDlg').close(); toast('Sepet kaydedildi'); refresh();
+  } catch (e) { $('#bErr').textContent = e.message; }
+};
+$('#baskets').addEventListener('click', ev => {
+  const el = ev.target.closest('[data-bact]'); if (!el) return;
+  const b = (data.sepetler || []).find(x => x.id === el.dataset.id);
+  if (el.dataset.bact === 'edit') openBasket(b);
+  if (el.dataset.bact === 'del' && confirm(`"${b.ad}" sepeti silinsin mi? Ürünler takipte kalır.`))
+    act('/api/sepet/sil', {id: b.id}, 'Sepet silindi');
 });
 
 // ---- büyük grafik

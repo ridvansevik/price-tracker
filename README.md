@@ -59,6 +59,14 @@ Kayıtlar sayfanın altında.
 
 **Kargo dahil fiyat:** Kargo ücreti biliniyorsa (Akakçe, Trendyol, Hepsiburada) fiyata eklenir ve teklifte "+49,90 TL kargo dahil" yazar. Kargosu bedava olan teklifler "kargo bedava" etiketi alır. Kapatmak için `"kargo_dahil": false`.
 
+**Beklesem mi?** Her kartta 📅 ile bir öneri çıkar. Öneri, Türkiye'deki büyük indirim günlerine ve ürünün geçmiş kampanyalardaki fiyatına bakar. Örnek: "Sıradaki kampanya 10 gün sonra (12.12). Kampanya günlerinde fiyatlar genelde düşer; acil değilse bekle. Bu ürün geçen kampanyada (Efsane Cuma) %6 düşmüştü."
+- Hazır takvim: Sevgililer Günü, Anneler Günü, Babalar Günü, okula dönüş, 9.9, 10.10, 11.11, Efsane Cuma / Black Friday, 12.12, yılbaşı.
+- `kampanya_gunleri` listesine yazdığın günler de takvime eklenir.
+- Öneri 21 gün içindeki kampanyalara bakar (`bekle_ufku_gun`). Fiyat hedefin altındaysa öneri çıkmaz.
+- "Bekle" önerisi erken uyarı bildirimine de eklenir.
+
+**Sepet hedefi:** **+ Sepet oluştur** ile birlikte alacağın ürünleri seçip toplam için bir hedef koyarsın (ör. telefon + kılıf + cam). Toplam hedefin altına inince tek bir 🛒 bildirimi gelir; toplam %1'den fazla daha düşerse yeniden gelir. Ürünlerin hepsi aynı mağazada varsa kart, hepsini oradan almanın toplamını ve tek kargo tasarrufunu da gösterir. Satın aldığın ürünler toplama katılmaz.
+
 ### Telefondan erişim
 
 Panelin altındaki **📱 Telefondan erişim** kutucuğunu işaretle:
