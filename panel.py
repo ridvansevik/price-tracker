@@ -5,16 +5,22 @@ Fiyat takibi paneli — tarayıcıdan ürün ekle/düzenle, takibi başlat/durdu
     python panel.py --port 9000  -> başka port
     python panel.py --baslatma   -> takip otomatik başlamasın
 
-Sadece bu bilgisayardan erişilebilir (127.0.0.1). Konsolsuz çalıştırmak için panel.bat (pythonw).
+Varsayılan olarak sadece bu bilgisayardan erişilebilir (127.0.0.1). Paneldeki "Telefondan erişim"
+açılırsa ev ağındaki cihazlar PIN ile girebilir. Konsolsuz çalıştırmak için panel.bat (pythonw).
 """
 import argparse
-import csv
+import hashlib
+import ipaddress
 import json
+import secrets
 import socket
+import struct
 import sys
 import threading
 import time
 import webbrowser
+import zlib
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,6 +28,8 @@ from urllib.parse import urlparse
 import tracker as t
 
 HTML = Path(__file__).resolve().parent / "panel.html"
+COOKIE = "fp_oturum"
+OTURUM_GUN = 90
 
 
 class Takip:
@@ -123,6 +131,181 @@ def log_tail(n=60):
     return lines[-n:]
 
 
+# ---------------------------------------------------------------- telefondan erişim (ev ağı + PIN)
+class Erisim:
+    """Ayarlar veri klasöründe panel_erisim.json'da durur (git'e gitmez)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hatali = {}        # ip -> [zamanlar]
+        self.port = 8765
+
+    @property
+    def dosya(self):
+        return t.DATA / "panel_erisim.json"
+
+    def oku(self):
+        d = t.load_json(self.dosya, {})
+        if not d.get("pin"):
+            d["pin"] = f"{secrets.randbelow(10**6):06d}"
+            d.setdefault("ag", False)
+            d.setdefault("oturumlar", {})
+            self.yaz(d)
+        return d
+
+    def yaz(self, d):
+        t.save_json(self.dosya, d)
+
+    def ag_acik(self):
+        return bool(self.oku().get("ag"))
+
+    def ag_ayarla(self, acik):
+        with self.lock:
+            d = self.oku()
+            d["ag"] = bool(acik)
+            self.yaz(d)
+
+    def pin_yenile(self):
+        """Yeni PIN üretir ve bütün telefon oturumlarını kapatır."""
+        with self.lock:
+            d = self.oku()
+            d["pin"] = f"{secrets.randbelow(10**6):06d}"
+            d["oturumlar"] = {}
+            self.yaz(d)
+
+    @staticmethod
+    def _h(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def giris(self, ip, pin):
+        """Doğru PIN -> yeni oturum anahtarı. Yanlışsa ValueError (hız sınırlı)."""
+        now = time.time()
+        with self.lock:
+            son = [x for x in self.hatali.get(ip, []) if now - x < 600]
+            herkes = sum(1 for v in self.hatali.values() for x in v if now - x < 3600)
+            if len(son) >= 5 or herkes >= 30:
+                raise ValueError("Çok fazla yanlış deneme. 10 dakika sonra tekrar dene.")
+            d = self.oku()
+            if not secrets.compare_digest(str(pin or "").strip(), d["pin"]):
+                self.hatali[ip] = son + [now]
+                raise ValueError(f"PIN yanlış. ({5 - len(son) - 1} deneme hakkın kaldı)")
+            self.hatali.pop(ip, None)
+            token = secrets.token_urlsafe(32)
+            ot = {k: v for k, v in (d.get("oturumlar") or {}).items() if now - v < OTURUM_GUN * 86400}
+            ot[self._h(token)] = now
+            d["oturumlar"] = dict(sorted(ot.items(), key=lambda kv: kv[1])[-20:])
+            self.yaz(d)
+            return token
+
+    def gecerli(self, token):
+        if not token:
+            return False
+        v = (self.oku().get("oturumlar") or {}).get(self._h(token))
+        return bool(v and time.time() - v < OTURUM_GUN * 86400)
+
+
+ERISIM = Erisim()
+
+
+def lan_ip():
+    """Bu bilgisayarın ev ağındaki adresi (paket göndermez, sadece yönlendirme tablosuna bakar)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
+def ozel_ip(ip):
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        return a.is_private or a.is_link_local
+    except ValueError:
+        return False
+
+
+def _png(size):
+    """Ana ekran ikonu: mavi zemin üzerinde aşağı inen fiyat çizgisi (PIL gerektirmeden)."""
+    pts = [(0.18, 0.36), (0.38, 0.52), (0.52, 0.44), (0.80, 0.70)]
+    pts = [(x * size, y * size) for x, y in pts]
+    w = size * 0.075
+
+    def seg_d(px, py, a, b):
+        (x1, y1), (x2, y2) = a, b
+        dx, dy = x2 - x1, y2 - y1
+        u = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+        return ((px - x1 - u * dx) ** 2 + (py - y1 - u * dy) ** 2) ** 0.5
+
+    tip = pts[-1]
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            r, g, b = 37, 99, 235
+            d = min(seg_d(x + .5, y + .5, pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+            a = max(0.0, min(1.0, w / 2 - d + 0.5))
+            dt = ((x + .5 - tip[0]) ** 2 + (y + .5 - tip[1]) ** 2) ** 0.5
+            a = max(a, max(0.0, min(1.0, w * 1.1 - dt + 0.5)))
+            r, g, b = (round(c + (255 - c) * a) for c in (r, g, b))
+            row += bytes((r, g, b))
+        rows.append(bytes(row))
+
+    def chunk(k, data):
+        c = k + data
+        return struct.pack(">I", len(data)) + c + struct.pack(">I", zlib.crc32(c) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+_IKON = {}
+
+
+def ikon(size):
+    if size not in _IKON:
+        _IKON[size] = _png(size)
+    return _IKON[size]
+
+
+MANIFEST = {
+    "name": "Fiyat Takibi", "short_name": "Fiyatlar", "start_url": "/", "scope": "/",
+    "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#2563eb",
+    "icons": [{"src": "/ikon-192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "/ikon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}],
+}
+
+GIRIS_HTML = """<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Fiyat Takibi</title>
+<link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/ikon-180.png">
+<meta name="theme-color" content="#2563eb"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#111;margin:0;
+display:flex;min-height:100vh;align-items:center;justify-content:center}
+@media(prefers-color-scheme:dark){body{background:#111418;color:#e8e8e8}input{background:#1c2026;color:#e8e8e8;border-color:#333}}
+form{width:min(320px,90vw);text-align:center}h1{font-size:20px}p{color:#777;font-size:14px}
+input{font-size:28px;letter-spacing:8px;text-align:center;width:100%;box-sizing:border-box;padding:12px;
+border:1px solid #ccc;border-radius:10px}button{margin-top:12px;width:100%;padding:12px;font-size:16px;border:0;
+border-radius:10px;background:#2563eb;color:#fff}#e{color:#dc2626;min-height:20px}</style></head><body>
+<form id="f"><h1>Fiyat Takibi</h1><p>Bilgisayardaki panelde yazan 6 haneli PIN'i gir.</p>
+<input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="6" autofocus>
+<button>Giriş</button><p id="e"></p></form>
+<script>document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+const r=await fetch('/api/giris',{method:'POST',headers:{'X-Panel':'1','Content-Type':'application/json'},
+body:JSON.stringify({pin:document.getElementById('pin').value})});const j=await r.json();
+if(j.tamam)location.href='/';else document.getElementById('e').textContent=j.hata||'Hata';};</script>
+</body></html>"""
+
+
+def telefon_bilgisi():
+    d = ERISIM.oku()
+    ip = lan_ip()
+    return {"acik": bool(d.get("ag")), "pin": d["pin"], "oturum": len(d.get("oturumlar") or {}),
+            "adres": f"http://{ip}:{ERISIM.port}/" if ip else None}
+
+
 def durum():
     cfg = t.load_json(t.CONFIG, {})
     prods = t.products(cfg)
@@ -146,7 +329,7 @@ def durum():
             "linkler": p.get("linkler") or [], "kaynaklar": srcs,
             "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
-            "teklifler": st.get("teklifler") or [], "gecmis": hist.get(p["id"], []),
+            "teklifler": st.get("teklifler") or [], "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
         })
     s = dict(TAKIP.status)
@@ -172,30 +355,95 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _local_host(self):
-        host = (self.headers.get("Host") or "").split(":")[0]
-        return host in ("127.0.0.1", "localhost")
+    def _host(self):
+        h = (self.headers.get("Host") or "").strip().lower()
+        if h.startswith("["):
+            return h[1:h.find("]")] if "]" in h else h
+        return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+    def _erisim(self):
+        """'yerel' (bu bilgisayar), 'ag' (ev ağındaki cihaz) ya da None (yasak).
+        Host başlığı da kontrol edilir: kötü niyetli bir sitenin DNS hilesiyle (rebinding) panele
+        ulaşmasını engeller."""
+        ip, host = self.client_address[0], self._host()
+        if ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return "yerel" if host in ("127.0.0.1", "localhost") else None
+        if not ERISIM.ag_acik() or not ozel_ip(ip):
+            return None
+        if host.endswith(".local") or ozel_ip(host):
+            return "ag"
+        return None
+
+    def _oturum(self):
+        c = SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie") or "")
+        except Exception:
+            return False
+        return ERISIM.gecerli(c[COOKIE].value if COOKIE in c else None)
 
     def do_GET(self):
-        if not self._local_host():
+        kim = self._erisim()
+        if not kim:
             return self._send(403, {"hata": "yasak"})
         path = urlparse(self.path).path
+        if path == "/manifest.json":
+            return self._send(200, json.dumps(MANIFEST).encode(), "application/manifest+json")
+        if path in ("/ikon-180.png", "/ikon-192.png", "/ikon-512.png", "/favicon.ico"):
+            size = 32 if path == "/favicon.ico" else int(path[6:9])
+            return self._send(200, ikon(size), "image/png")
+        if kim == "ag" and not self._oturum():
+            if path == "/":
+                return self._send(200, GIRIS_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return self._send(401, {"hata": "giriş gerekli"})
         if path == "/":
             return self._send(200, HTML.read_bytes(), "text/html; charset=utf-8")
         if path == "/api/durum":
-            return self._send(200, durum())
+            d = durum()
+            d["uzak"] = kim == "ag"
+            if kim == "yerel":
+                d["telefon"] = telefon_bilgisi()
+            return self._send(200, d)
         self._send(404, {"hata": "yok"})
 
+    SADECE_YEREL = {"/api/kapat", "/api/otobaslat", "/api/telefon", "/api/telefon/pin"}
+
     def do_POST(self):
-        # Başka sitelerin bu panele istek atmasını engelle: sadece yerel host + özel başlık
-        if not self._local_host() or self.headers.get("X-Panel") != "1":
+        # Başka sitelerin bu panele istek atmasını engelle: izinli host + özel başlık
+        kim = self._erisim()
+        if not kim or self.headers.get("X-Panel") != "1":
             return self._send(403, {"hata": "yasak"})
         n = int(self.headers.get("Content-Length") or 0)
+        if n > 100_000:
+            return self._send(413, {"hata": "çok büyük"})
         try:
             d = json.loads(self.rfile.read(n) or b"{}") if n else {}
         except ValueError:
             return self._send(400, {"hata": "geçersiz istek"})
         path = urlparse(self.path).path
+        if path == "/api/giris":
+            if kim == "yerel":
+                return self._send(200, {"tamam": True})
+            try:
+                token = ERISIM.giris(self.client_address[0], d.get("pin"))
+            except ValueError as e:
+                t.log(f"Panel: telefondan hatalı PIN ({self.client_address[0]})")
+                return self._send(403, {"hata": str(e)})
+            t.log(f"Panel: telefondan giriş yapıldı ({self.client_address[0]})")
+            body = json.dumps({"tamam": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/; Max-Age={OTURUM_GUN * 86400}; "
+                                           "HttpOnly; SameSite=Strict")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if kim == "ag":
+            if not self._oturum():
+                return self._send(401, {"hata": "giriş gerekli"})
+            if path in self.SADECE_YEREL:
+                return self._send(403, {"hata": "Bu ayar sadece bilgisayardaki panelden değiştirilebilir."})
         cfg = t.load_json(t.CONFIG, None)
         if cfg is None:
             return self._send(500, {"hata": "config.json okunamadı"})
@@ -229,6 +477,16 @@ class Handler(BaseHTTPRequestHandler):
                 autostart_set(bool(d.get("acik")))
             elif path == "/api/urun/sil":
                 t.delete_product(cfg, d.get("id", ""))
+            elif path == "/api/telefon":
+                acik = bool(d.get("acik"))
+                if acik != ERISIM.ag_acik():
+                    ERISIM.ag_ayarla(acik)
+                    t.log("Panel: telefondan erişim " + ("açıldı" if acik else "kapatıldı"))
+                    YENIDEN_BAGLA.set()   # sunucu yeni adrese bağlanarak yeniden açılır
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+            elif path == "/api/telefon/pin":
+                ERISIM.pin_yenile()
+                t.log("Panel: telefon PIN'i yenilendi, telefon oturumları kapatıldı")
             elif path == "/api/kapat":
                 TAKIP.durdur()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -240,6 +498,31 @@ class Handler(BaseHTTPRequestHandler):
             t.log(f"Panel HATA: {e}")
             return self._send(500, {"hata": str(e)[:200]})
         self._send(200, {"tamam": True})
+
+
+YENIDEN_BAGLA = threading.Event()
+
+
+class Sunucu(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+def sunucu(port):
+    """Telefondan erişim açıksa ev ağına (0.0.0.0), değilse sadece bu bilgisayara bağlanır."""
+    if ERISIM.ag_acik():
+        try:
+            srv = Sunucu(("0.0.0.0", port), Handler)
+            t.log(f"Panel ev ağına açık: {telefon_bilgisi()['adres'] or 'ağ adresi bulunamadı'}")
+            return srv
+        except OSError as e:
+            t.log(f"Panel ev ağına açılamadı ({e}); sadece bu bilgisayardan erişilebilir")
+    for _ in range(20):   # yeniden bağlanırken eski soket kapanana kadar bekle
+        try:
+            return Sunucu(("127.0.0.1", port), Handler)
+        except OSError:
+            time.sleep(0.25)
+    return Sunucu(("127.0.0.1", port), Handler)
 
 
 def port_free(port):
@@ -263,14 +546,21 @@ def main():
         return
     if not t.CONFIG.exists():
         sys.exit("config.json yok. Önce kurulum.bat'ı çalıştır (veya config.example.json'ı config.json olarak kopyala).")
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    ERISIM.port = args.port
+    srv = sunucu(args.port)
     t.log(f"Panel açıldı: {url}")
     if not args.baslatma:
         TAKIP.baslat()
     if not args.tarayici_acma:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
-        srv.serve_forever()
+        while True:
+            srv.serve_forever()
+            srv.server_close()
+            if not YENIDEN_BAGLA.is_set():
+                break
+            YENIDEN_BAGLA.clear()
+            srv = sunucu(args.port)
     except KeyboardInterrupt:
         pass
     finally:

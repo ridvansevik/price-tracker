@@ -348,6 +348,19 @@ def campaign_note(text):
     return t[:110]
 
 
+def parse_shipping(el):
+    """'Ücretsiz kargo' -> 0, '+ 49,90 TL kargo' -> 49.9, bilinmiyorsa None."""
+    if el is None:
+        return None
+    t = el.get_text(" ", strip=True).lower()
+    if "ücretsiz" in t or "bedava" in t:
+        return 0.0
+    m = re.search(r"(\d[\d.]*)(?:,(\d\d))?\s*tl", t)
+    if m:
+        return float(m.group(1).replace(".", "") + "." + (m.group(2) or "0"))
+    return None
+
+
 def akakce_rows(soup):
     """Akakçe ürün sayfasındaki stokta teklifler: [{fiyat, satici, baslik, notlar}]."""
     rows = []
@@ -368,7 +381,7 @@ def akakce_rows(soup):
         seller = f"{shop}/{sub.lstrip('/').strip()}" if sub.startswith("/") else shop
         note = campaign_note(li.select_one(".vds_v8").get_text(" ", strip=True) if li.select_one(".vds_v8") else "")
         rows.append({"fiyat": price, "satici": seller, "baslik": pn.get_text(" ", strip=True),
-                     "notlar": [note] if note else []})
+                     "notlar": [note] if note else [], "kargo": parse_shipping(li.select_one(".uk_v8"))})
     return rows
 
 
@@ -666,8 +679,18 @@ def parse_trendyol(cfg, html):
     if selling and eff < selling:
         notes.insert(0, f"liste {tl(selling)}")
     seller = _val(ml, "merchant", "name")
+    others = []
+    for om in ml.get("otherMerchants") or []:
+        ov = (om.get("variants") or [{}])[0]
+        op = ov.get("price") or {}
+        price = _val(op, "discountedPrice", "value") or _val(op, "sellingPrice", "value")
+        if om.get("name") and price and ov.get("inStock", True):
+            others.append({"satici": om["name"], "fiyat": float(price), "puan": _val(om, "sellerScore", "value"),
+                           "kargo": 0.0 if (ov.get("freeCargo") or om.get("freeCargo")) else None})
     return {"liste": selling or basket, "efektif": eff, "stok": bool(v.get("inStock", True)), "notlar": notes,
-            "satici": f"{seller} (Trendyol)" if seller else None}
+            "satici": f"{seller} (Trendyol)" if seller else None, "satici_adi": seller,
+            "puan": _val(ml, "merchant", "sellerScore", "value"),
+            "kargo": 0.0 if v.get("freeCargo") else None, "diger": others}
 
 
 def parse_mediamarkt(base, html):
@@ -906,15 +929,24 @@ def scrape_direct(cfg, p, state, oos):
             continue
         if r["notlar"]:
             log(f"Mağaza {name}: {tl(r['efektif'])} — " + "; ".join(r["notlar"]))
+        if r.get("satici_adi") and r.get("puan") is not None:
+            remember_rating(state, "Trendyol", r["satici_adi"], r["puan"])
         offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"],
                        "fiyat": r["efektif"], "liste_fiyat": r["liste"], "notlar": r["notlar"],
-                       "satici": name, "baslik": meta["baslik"], "link": url})
+                       "satici": name, "baslik": meta["baslik"], "link": url,
+                       "satici_puani": r.get("puan"), "kargo": r.get("kargo")})
+        for d in r.get("diger") or []:   # Trendyol'da aynı ürünü satan diğer satıcılar
+            remember_rating(state, "Trendyol", d["satici"], d["puan"])
+            offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"], "fiyat": d["fiyat"],
+                           "liste_fiyat": d["fiyat"], "notlar": [], "satici": f"{d['satici']} (Trendyol)",
+                           "baslik": p["ad"], "link": url.split("?", 1)[0], "satici_puani": d["puan"],
+                           "kargo": d["kargo"]})
         time.sleep(random.uniform(0.8, 2))
     return offers
 
 
 def parse_hepsiburada(html):
-    """Hepsiburada ürün sayfası -> [(satıcı, fiyat, stokta_mı)], Premium Hepsipara yüzdesi, ürün adı."""
+    """Hepsiburada ürün sayfası -> [{satici, fiyat, stok, puan, adet, kargo}], Premium Hepsipara yüzdesi, ürün adı."""
     m = re.search(r'<script type="mime/invalid" id="reduxStore">\s*(.*?)\s*</script>', html, re.S)
     if not m:
         return None, None, None
@@ -930,12 +962,18 @@ def parse_hepsiburada(html):
 
     win = price_of(pd)
     if win and pd.get("merchantName"):
-        rows.append((pd["merchantName"], win, bool(pd.get("isInStock", (pd.get("stockInformation") or {}).get("isInStock", True)))))
+        rows.append({"satici": pd["merchantName"], "fiyat": win,
+                     "stok": bool(pd.get("isInStock", (pd.get("stockInformation") or {}).get("isInStock", True))),
+                     "puan": _val(pd, "merchant", "lifetimeRating"), "adet": _val(pd, "merchant", "ratingQuantity"),
+                     "kargo": 0.0 if _val(pd, "shipmentInformation", "freeShipping") else None})
     for x in pd.get("listings") or []:
         pr = price_of(x)
         st = (x.get("stockInformation") or {}).get("isInStock")
         if pr and x.get("merchantName"):
-            rows.append((x["merchantName"], pr, True if st is None else bool(st)))
+            rows.append({"satici": x["merchantName"], "fiyat": pr, "stok": True if st is None else bool(st),
+                         "puan": _val(x, "ratingSummary", "lifetimeRating"),
+                         "adet": _val(x, "ratingSummary", "ratingQuantity"),
+                         "kargo": 0.0 if x.get("freeShipping") else None})
     pm = re.search(r"%\s*(\d+)\*?\s*(?:</?\w+[^>]*>\s*)*Hepsipara", html)
     return rows, (int(pm.group(1)) if pm else None), pd.get("name")
 
@@ -966,10 +1004,12 @@ def scrape_hepsiburada(cfg, p, state):
             continue
         title = meta.get("baslik") or pname or p["ad"]
         seen = set()
-        for name, price, stok in rows:
-            if name in seen or not stok:
+        for row in rows:
+            name, price = row["satici"], row["fiyat"]
+            if name in seen or not row["stok"]:
                 continue
             seen.add(name)
+            remember_rating(state, "Hepsiburada", name, row["puan"])   # HB "ratingQuantity" güvenilir değil (9,8 puanlı satıcıda 0)
             notes = []
             if prem and cfg.get("hepsipara_ipucu", True):
                 notes.append(f"Premium + Hepsipay ile %{prem}'e varan Hepsipara (~{tl(price * prem / 100)}, limit olabilir)")
@@ -978,9 +1018,83 @@ def scrape_hepsiburada(cfg, p, state):
                            "fiyat": price, "liste_fiyat": price, "notlar": notes,
                            "satici": "Hepsiburada" if own else f"Hepsiburada/{name}",
                            "baslik": f"{title} Satıcı: {name}",
-                           "link": url if own else f"{url}?magaza={quote_plus(name)}"})
+                           "link": url if own else f"{url}?magaza={quote_plus(name)}",
+                           "satici_puani": None if own else row["puan"],
+                           "kargo": row["kargo"]})
         time.sleep(random.uniform(0.8, 2))
     return offers
+
+
+# ---------------------------------------------------------------- satıcı güveni / kargo
+def _seller_key(platform, name):
+    return f"{squash(platform)}|{squash(name)}"
+
+
+def remember_rating(state, platform, name, puan, adet=None):
+    if puan is None or not name:
+        return
+    state.setdefault("_satici_puan", {})[_seller_key(platform, name)] = {
+        "puan": float(puan), "adet": adet, "t": datetime.now().strftime("%Y-%m-%d")}
+
+
+def seller_platform(o):
+    """Pazaryeri adı (alt satıcı ise) — mağazanın kendi satışıysa None."""
+    s = o["satici"]
+    if "/" in s:
+        plat = s.split("/", 1)[0]
+    elif re.search(r"\(([^)]+)\)$", s):
+        plat = re.search(r"\(([^)]+)\)$", s).group(1)
+    elif o["kaynak"] == "Epey" and "Satıcı:" in o["baslik"]:
+        plat = s
+    else:
+        return None
+    return None if squash(plat) == squash(merchant(o)) else plat
+
+
+def seller_trust(cfg, p, state, o):
+    """'magaza' (mağazanın kendi satışı), 'iyi', 'bilinmiyor' ya da 'dusuk' (puanı min_satici_puani altında)."""
+    plat = seller_platform(o)
+    if not plat:
+        return "magaza"
+    name = merchant(o)
+    puan, adet = o.get("satici_puani"), o.get("satici_degerlendirme")
+    if puan is None:
+        c = (state.get("_satici_puan") or {}).get(_seller_key(plat, name))
+        if c:
+            puan, adet = c["puan"], c.get("adet")
+            o["satici_puani"], o["satici_degerlendirme"] = puan, adet
+    if is_trusted(cfg, name):
+        return "iyi"
+    if puan is None:
+        return "bilinmiyor"
+    if puan < float(opt(cfg, p, "min_satici_puani", 8.0)):
+        return "dusuk"
+    return "iyi"
+
+
+def apply_trust_and_shipping(cfg, p, state, offers):
+    """Kargo ücreti biliniyorsa fiyata ekler; düşük puanlı satıcıları alarmdan ayırır.
+    Döner: (güvenilir teklifler, riskli teklifler)."""
+    keep, risky = [], []
+    for o in offers:
+        k = o.get("kargo")
+        if k and k > 0 and opt(cfg, p, "kargo_dahil", True):
+            o["fiyat_urun"] = o["fiyat"]
+            o["fiyat"] = round(o["fiyat"] + k, 2)
+            o.setdefault("notlar", []).append(f"+{tl(k)} kargo dahil")
+        g = seller_trust(cfg, p, state, o)
+        o["guven"] = g
+        if g == "dusuk" and opt(cfg, p, "satici_puani_kontrolu", True):
+            risky.append(o)
+        else:
+            keep.append(o)
+    return keep, risky
+
+
+def risk_reason(o):
+    if o.get("guven") == "dusuk":
+        return f"satıcı puanı {o['satici_puani']:.1f}".replace(".", ",")
+    return ""
 
 
 # ---------------------------------------------------------------- sağlık / özet
@@ -1077,6 +1191,14 @@ def check_product(cfg, state, p, akakce, counts):
         counts["Mağazalar"] = counts.get("Mağazalar", 0) + len(direct)
     log(f"[{p['id']}] Mağazalar (doğrudan): {len(direct)} stokta teklif")
     offers = filter_offers(cfg, p, direct + epey + cimri + ak)
+    offers, risky = apply_trust_and_shipping(cfg, p, state, offers)
+    best_ok = min((o["fiyat"] for o in offers), default=float("inf"))
+    cheaper_risky = sorted((o for o in risky if o["fiyat"] < best_ok), key=lambda o: o["fiyat"])
+    state.setdefault("_riskli", {})[p["id"]] = [
+        {"fiyat": o["fiyat"], "satici": o.get("satici_gercek") or o["satici"], "neden": risk_reason(o),
+         "link": o["link"]} for o in cheaper_risky[:3]]
+    if risky:
+        log(f"[{p['id']}] {len(risky)} teklif düşük puanlı satıcıdan, alarmda sayılmadı")
     if oos:   # mağazanın kendi sayfası "stokta yok" diyorsa, fiyat sitelerindeki eski ilanını at
         def stale(o):
             if o["kaynak"] == "Mağaza":
@@ -1238,9 +1360,11 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
         "en_dusuk": min(o["fiyat"], lowest) if lowest else o["fiyat"],
         "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else prev.get("en_dusuk_zaman"),
         "satici": seller, "link": o["link"], "zaman": now,
+        "riskli": (state.get("_riskli") or {}).get(p["id"]) or [],
         "teklifler": [{"fiyat": x["fiyat"], "satici": x.get("satici_gercek") or x["satici"],
                        "renk": x["renk"], "kaynak": x["kaynak"], "link": x["link"],
-                       "notlar": x.get("notlar") or []}
+                       "notlar": x.get("notlar") or [], "kargo": x.get("kargo"), "guven": x.get("guven"),
+                       "puan": x.get("satici_puani")}
                       for x in sorted(offers, key=lambda y: y["fiyat"])[:5]],
     }
     if first_run:
@@ -1679,7 +1803,7 @@ def preview_link(url):
         count = len(prices)
     elif src == "hepsiburada":
         rows, _, pname = parse_hepsiburada(html)
-        prices = [r[1] for r in rows or [] if r[2]]
+        prices = [r["fiyat"] for r in rows or [] if r["stok"]]
         name = pname or name
         count = len(prices)
     else:

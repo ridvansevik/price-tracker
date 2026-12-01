@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fiyat Takibi</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon.ico">
+<link rel="apple-touch-icon" href="/ikon-180.png">
+<meta name="theme-color" content="#2563eb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fiyatlar">
 <style>
 :root{
   --bg:#f6f7f9; --card:#fff; --text:#16181d; --muted:#6b7280; --line:#e5e7eb;
@@ -113,7 +120,18 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .cbox svg{width:100%;height:auto;display:block}
 .cbox .tip{position:absolute;pointer-events:none;background:var(--text);color:var(--bg);font-size:12px;padding:4px 8px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-120%)}
 .chips button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
-@media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px} }
+.badge{font-size:11px;border-radius:5px;padding:0 5px;margin-left:4px;background:var(--chip);color:var(--muted);white-space:nowrap}
+.badge.ok{background:var(--good-bg);color:var(--good)} .badge.bad{background:var(--bad-bg);color:var(--bad)}
+.risky{font-size:12px;color:var(--muted);border-top:1px dashed var(--line);padding-top:6px}
+.risky summary{cursor:pointer;color:var(--warn)}
+.risky a{color:var(--muted)}
+.phone{display:flex;flex-direction:column;gap:8px;width:100%}
+.phone .info{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:13px}
+.phone .big{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:1px;color:var(--text)}
+.phone code{font-size:15px;background:var(--chip);padding:3px 8px;border-radius:6px;user-select:all}
+@media (max-width:560px){ .row{grid-template-columns:1fr} .grid{grid-template-columns:1fr} .price{font-size:24px}
+  header{position:static} .bar{padding:10px 12px;gap:8px} .bar .meta{flex-basis:100%;order:5} main{padding:12px}
+  #bTest{display:none} button{padding:8px 11px} }
 </style>
 </head>
 <body>
@@ -133,10 +151,25 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
   <div id="banners"></div>
   <div id="grid" class="grid"></div>
   <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
-  <div class="settings">
+  <div class="settings" id="localSettings">
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
     <span class="sp"></span>
     <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
+  </div>
+  <div class="settings" id="phoneBox" hidden>
+    <div class="phone">
+      <label class="check"><input type="checkbox" id="phoneOn"> 📱 Telefondan erişim <span class="meta">(aynı Wi-Fi'deki cihazlar PIN ile girebilir)</span></label>
+      <div id="phoneInfo" class="info" hidden>
+        <span>Telefonda aç: <code id="phoneUrl"></code></span>
+        <span>PIN: <span id="phonePin" class="big"></span></span>
+        <button id="bPin" title="Yeni PIN üretir, giriş yapmış telefonların oturumunu kapatır">PIN'i yenile</button>
+        <span class="meta" id="phoneSess"></span>
+      </div>
+      <div id="phoneHelp" class="meta" hidden>
+        Telefonda adresi açıp PIN'i gir, sonra tarayıcı menüsünden <b>Ana ekrana ekle</b>'ye bas; uygulama gibi açılır.
+        Windows "erişime izin ver" diye sorarsa <b>Özel ağlar</b>'ı işaretleyip izin ver. Sadece ev ağında çalışır; dışarıdan (mobil veriyle) erişilemez.
+      </div>
+    </div>
   </div>
 </main>
 
@@ -248,6 +281,14 @@ function boughtCard(u) {
   </div>`;
 }
 
+function badges(o) {
+  let b = '';
+  if (o.kargo === 0) b += '<span class="badge ok">kargo bedava</span>';
+  else if (o.kargo > 0) b += `<span class="badge">+${TL(o.kargo)} kargo</span>`;
+  if (o.puan != null) b += `<span class="badge ${o.puan >= 9 ? 'ok' : ''}" title="Satıcı puanı (10 üzerinden)">★ ${nf.format(o.puan)}</span>`;
+  return b;
+}
+
 function card(u) {
   if (u.alindi) return boughtCard(u);
   let st = '<span class="status s-far">Henüz fiyat yok</span>';
@@ -258,8 +299,10 @@ function card(u) {
     else st = '<span class="status s-far">Hedef yok</span>';
   }
   const offers = (u.teklifler || []).slice(0, 3).map(o => `<li><span class="p">${TL(o.fiyat)}</span>
-      <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}
+      <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}
       ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a></li>`).join('');
+  const risky = (u.riskli || []).length ? `<details class="risky"><summary>⚠️ ${u.riskli.length} daha ucuz ama riskli teklif (alarmda sayılmadı)</summary>
+      ${u.riskli.map(r => `<div>${TL(r.fiyat)} · <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.satici)}</a> — ${esc(r.neden)}</div>`).join('')}</details>` : '';
   const src = Object.entries(u.kaynaklar).map(([k, v]) => `${k} ${v}`).join(', ');
   return `<div class="card ${u.aktif ? '' : 'off'}">
     <div class="top"><div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(src)}</div></div>
@@ -272,6 +315,7 @@ function card(u) {
     ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
     <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
+    ${risky}
     <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
       <button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
       <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
@@ -296,6 +340,16 @@ function render() {
   $('#saved').hidden = !data.toplam_tasarruf;
   $('#saved').textContent = 'Toplam tasarruf: ' + TL(data.toplam_tasarruf);
   if (document.activeElement !== $('#auto')) $('#auto').checked = data.otobaslat;
+  $('#localSettings').hidden = !!data.uzak;
+  const ph = data.telefon;
+  $('#phoneBox').hidden = !ph;
+  if (ph) {
+    if (document.activeElement !== $('#phoneOn')) $('#phoneOn').checked = ph.acik;
+    $('#phoneInfo').hidden = $('#phoneHelp').hidden = !ph.acik;
+    $('#phoneUrl').textContent = ph.adres || 'ağ adresi bulunamadı (Wi-Fi bağlı mı?)';
+    $('#phonePin').textContent = ph.pin;
+    $('#phoneSess').textContent = ph.oturum ? ph.oturum + ' cihaz giriş yaptı' : '';
+  }
   const items = [...data.urunler].sort((a, b) => (!!a.alindi - !!b.alindi));
   $('#grid').innerHTML = items.length ? items.map(card).join('')
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
@@ -310,6 +364,7 @@ function render() {
 async function refresh() {
   try {
     const r = await fetch('/api/durum', {cache: 'no-store'});
+    if (r.status === 401) { location.reload(); return; }   // telefon oturumu bitti -> giriş sayfası
     data = await r.json();
     render();
   } catch (e) {
@@ -438,6 +493,19 @@ $('#grid').addEventListener('change', ev => {
 // ---- ayarlar
 $('#auto').addEventListener('change', ev => act('/api/otobaslat', {acik: ev.target.checked},
   ev.target.checked ? 'Bilgisayar açılınca takip kendiliğinden başlayacak' : 'Otomatik başlatma kapatıldı'));
+
+$('#phoneOn').addEventListener('change', async ev => {
+  const on = ev.target.checked;
+  try {
+    await api('/api/telefon', {acik: on});
+  } catch (e) { /* sunucu yeniden bağlanırken bağlantı kopabilir */ }
+  toast(on ? 'Telefondan erişim açıldı' : 'Telefondan erişim kapatıldı');
+  setTimeout(refresh, 1200);
+});
+$('#bPin').addEventListener('click', () => {
+  if (confirm('Yeni PIN üretilsin mi? Giriş yapmış telefonlar yeniden PIN girmek zorunda kalır.'))
+    act('/api/telefon/pin', {}, 'Yeni PIN oluşturuldu');
+});
 
 // ---- büyük grafik
 let chartU = null, chartDays = 7;

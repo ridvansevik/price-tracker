@@ -55,7 +55,20 @@ Kayıtlar sayfanın altında.
 
 **Otomatik başlatma:** Sayfanın altındaki kutucuğu işaretlersen bilgisayar açılınca panel ve takip arka planda kendiliğinden başlar. Bunun için Windows Başlangıç klasörüne `FiyatTakibi.vbs` eklenir; kutucuğu kaldırınca silinir.
 
-Panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.bat` konsol penceresi açmaz. Kapatmak için paneldeki **Paneli ve takibi kapat** düğmesini kullan. Tarayıcı sekmesini kapatmak takibi durdurmaz.
+**Satıcı puanı:** Trendyol ve Hepsiburada'daki satıcıların puanı okunur ve teklifin yanında ★ ile görünür. Puanı `min_satici_puani` (varsayılan 8,0 / 10) altındaki satıcılar alarmı tetiklemez ve en ucuz fiyata sayılmaz. Bu satıcılar daha ucuzsa kartta "daha ucuz ama riskli teklif" olarak, puanıyla birlikte listelenir. Trendyol'da aynı ürünü satan diğer satıcılar da teklif olarak eklenir. Kapatmak için ürüne ya da genel ayara `"satici_puani_kontrolu": false` yaz. `guvenilir_saticilar` listesindekiler puandan bağımsız kabul edilir.
+
+**Kargo dahil fiyat:** Kargo ücreti biliniyorsa (Akakçe, Trendyol, Hepsiburada) fiyata eklenir ve teklifte "+49,90 TL kargo dahil" yazar. Kargosu bedava olan teklifler "kargo bedava" etiketi alır. Kapatmak için `"kargo_dahil": false`.
+
+### Telefondan erişim
+
+Panelin altındaki **📱 Telefondan erişim** kutucuğunu işaretle:
+1. Panelde bir adres (ör. `http://192.168.1.20:8765/`) ve 6 haneli PIN çıkar.
+2. Bilgisayarla aynı Wi-Fi'deki telefonda bu adresi aç ve PIN'i gir. Giriş 90 gün hatırlanır.
+3. Tarayıcı menüsünden **Ana ekrana ekle**'ye bas; panel uygulama gibi açılır.
+
+Windows ilk seferde "erişime izin ver" diye sorarsa **Özel ağlar**'ı işaretleyip izin ver. Panel sadece ev ağından erişilebilir; internetten (mobil veriyle) açılmaz. 5 yanlış PIN denemesinden sonra 10 dakika beklenir. **PIN'i yenile** bütün telefonların oturumunu kapatır. Otomatik başlatma, kapatma ve telefon erişimi ayarları telefondan değiştirilemez.
+
+Kutucuk kapalıyken panel sadece bu bilgisayardan açılır (127.0.0.1). `panel.bat` konsol penceresi açmaz. Kapatmak için paneldeki **Paneli ve takibi kapat** düğmesini kullan. Tarayıcı sekmesini kapatmak takibi durdurmaz.
 
 ## Ürün ekleme
 
@@ -122,6 +135,7 @@ python tracker.py --ekle "Spigen EZ Fit ekran camı" --kisa Cam --hedef 1100 --e
 - `garanti_ifadeleri`
 - `apple_zam_alarmi`: Apple Türkiye fiyat listesi değişince uyarır.
 - `rekor_dusus_bildirimi`
+- `min_satici_puani`, `satici_puani_kontrolu`, `kargo_dahil` (yukarıdaki Panel bölümüne bak)
 
 Bir ayar üründe yoksa config'in genel ayarı kullanılır.
 
@@ -175,5 +189,6 @@ Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` daki
 | `state.json` | Görülen en düşük fiyatlar, öğrenilen mağaza linkleri; silinirse sıfırlanır |
 | `fiyat_gecmisi.csv` | Her turdaki en düşük fiyat; Excel'de açılır |
 | `tracker.log` | Ayrıntılı kayıt |
+| `panel_erisim.json` | Telefondan erişim ayarı, PIN ve giriş oturumları; git'e gitmez |
 
 Takip çalışırken Windows uykuya geçmez; ekran kapanabilir. `baslat.bat`, program çökerse 30 saniye sonra yeniden başlatır.
