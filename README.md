@@ -49,7 +49,9 @@ Kayıtlar sayfanın altında.
 
 **Grafik:** Küçük grafiğe tıklayınca büyük grafik açılır. 24 saat / 7 gün / 30 gün / tümü seçilebilir; üzerine gelince o anın fiyatını gösterir.
 
-**Satın aldım:** Ödediğin fiyatı yazarsın. Ürünün takibi durur ve takibe başladığın fiyata göre tasarrufun hesaplanır. Toplam tasarruf üst çubukta görünür. "Geri al" ile takibe devam edebilirsin.
+**Satın aldım:** Ödediğin fiyatı yazarsın. Ürünün normal alarmları durur ve tasarrufun, takibe başladığın günün ortanca fiyatına göre hesaplanır. Toplam tasarruf üst çubukta görünür. "Geri al" ile takibe devam edebilirsin.
+
+**Fiyat koruması:** Aldığın ürün 14 gün daha izlenir (`fiyat_koruma_gun`). En ucuz fiyat ödediğinin en az 250 TL altına inerse (`fiyat_koruma_min_tl`) 💸 bildirimi gelir; iade süresi içindeysen iade edip yeniden alabilir ya da satıcıdan fiyat farkı isteyebilirsin. Fiyat daha da düşerse yeniden haber verir. Kalan süre ürün kartında görünür.
 
 **Stoğa girdi bildirimi:** Tükenmiş bir ürün yeniden satışa çıkınca 🟢 bildirimi gelir. Bir mağaza ürünü en ucuz fiyata yakın bir fiyatla stoğa aldığında da aynı bildirim gelir.
 

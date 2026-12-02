@@ -174,7 +174,14 @@ def load_json(path, default):
 def save_json(path, data):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    for i in range(10):   # Windows: dosya o an başka işlemde açıksa (panel okuyor, antivirüs) kısa bekle
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 9:
+                raise
+            time.sleep(0.2 * (i + 1))
 
 
 def tl(x):
@@ -1594,7 +1601,19 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     alarm_body = body + (f"\n{extra}" if extra else "")
     if last and o["fiyat"] < last - 1:
         state["_hizli_son"] = datetime.now().isoformat(timespec="seconds")   # düşüş: bir süre sık kontrol
-    if crossed(target):
+    bought = p.get("alindi")
+    if bought:
+        paid = float(bought["fiyat"])
+        step = float(opt(cfg, p, "fiyat_koruma_min_tl", 250))
+        prot = state.setdefault("_koruma", {})
+        prev_alert = prot.get(p["id"])
+        if o["fiyat"] <= paid - step and (prev_alert is None or o["fiyat"] <= prev_alert - step):
+            notify(cfg, f"💸 Aldığın ürün ucuzladı: {p['ad']} {tl(o['fiyat'])}",
+                   f"Sen {tl(paid)} ödedin, şimdi {tl(paid - o['fiyat'])} daha ucuz — {shop}\n"
+                   "İade süresi içindeysen iade edip yeniden alabilir ya da satıcıdan fiyat farkı isteyebilirsin.\n"
+                   f"{body}", o["link"], oncelik=5)
+            prot[p["id"]] = o["fiyat"]
+    elif crossed(target):
         notify(cfg, f"🚨 HEDEF! {p['ad']}: {tl(o['fiyat'])}",
                f"{tl(target)} altına indi — {shop} ({o['kaynak']})\n{alarm_body}", o["link"], oncelik=5)
         if cfg.get("alarmda_linki_ac", True):
@@ -1609,7 +1628,9 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                    f"Rekor düşüş −{tl(drop)} — {shop}\n{alarm_body}", o["link"], oncelik=4)
 
     # stoğa girdi: ürün tamamen tükenmişti / bir mağaza stoğa aldı (en ucuza yakınsa)
-    if back_in_stock and not first_run:
+    if bought:
+        pass
+    elif back_in_stock and not first_run:
         notify(cfg, f"🟢 Yeniden satışta: {p['ad']}", f"{tl(o['fiyat'])} — {shop}\n{body}", o["link"], oncelik=4)
     else:
         for ev in [e for e in state.get("_stoga_girdi") or [] if e["urun"] == p["id"]]:
@@ -1631,7 +1652,7 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                        "puan": x.get("satici_puani")}
                       for x in sorted(offers, key=lambda y: y["fiyat"])[:5]],
     }
-    if first_run:
+    if first_run and not bought:
         notify(cfg, f"✅ Takip başladı: {p['ad']}",
                (f"Hedef {tl(target)}\n" if target else "") + body, o["link"], oncelik=3)
     return summary, summary_c
@@ -1639,7 +1660,7 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
 
 def check_once(cfg):
     state = load_json(STATE, {})
-    prods = [p for p in products(cfg) if p.get("aktif", True)]
+    prods = [p for p in products(cfg) if p.get("aktif", True) or protection_days_left(cfg, p)]
     migrate_state(cfg, state, prods)
     if not prods:
         log("Takip edilecek aktif ürün yok (config.json → urunler).")
@@ -1701,7 +1722,7 @@ def check_once(cfg):
         log(f"Sepet kontrolü HATA: {str(e)[:80]}")
     maybe_summary(cfg, state, [r for r in results if r[1]])
     try:
-        check_apple_fx(cfg, state, prods)
+        check_apple_fx(cfg, state, [p for p in prods if not p.get("alindi")])
     except Exception as e:
         log(f"Zam kontrolü HATA: {str(e)[:80]}")
     save_json(STATE, state)
@@ -2239,6 +2260,33 @@ def update_product(cfg_raw, pid, d):
     raise ValueError(f"'{pid}' bulunamadı.")
 
 
+def bought_record(p, price, tarih):
+    """Satın alma kaydı. Takibe başlanan fiyat ilk günün ortanca fiyatıdır, en yüksek de günlük
+    ortancaların en yükseği: ilk turdaki hatalı/filtresiz tek bir ilan tasarruf hesabını bozmaz."""
+    pts = load_history([p], imported=False).get(p["id"]) or []
+    days = {}
+    for d, v in pts:
+        days.setdefault(d.date(), []).append(v)
+    med = [sorted(v)[len(v) // 2] for _, v in sorted(days.items())]
+    first = med[0] if med else price
+    top = max(med + [price])
+    return {"fiyat": price, "tarih": tarih, "ilk_fiyat": first, "en_yuksek": top,
+            "tasarruf": round(max(0.0, first - price), 2)}
+
+
+def protection_days_left(cfg, p):
+    """Satın aldıktan sonraki fiyat koruma süresinden kalan gün (yoksa / bittiyse 0)."""
+    a = p.get("alindi")
+    days = int(opt(cfg, p, "fiyat_koruma_gun", 14) or 0)
+    if not a or days <= 0:
+        return 0
+    try:
+        end = datetime.strptime(a["tarih"], "%Y-%m-%d").date() + timedelta(days=days)
+    except (KeyError, ValueError):
+        return 0
+    return max(0, (end - datetime.now().date()).days)
+
+
 def mark_bought(cfg_raw, pid, price):
     """Ürünü 'satın alındı' yapar: takip durur, ödenen fiyat ve tasarruf kaydedilir."""
     cfg, _ = to_new_config(cfg_raw)
@@ -2248,12 +2296,8 @@ def mark_bought(cfg_raw, pid, price):
     for p in cfg["urunler"]:
         if p.get("id") != pid:
             continue
-        pts = load_history([p], imported=False).get(pid) or []
-        first = pts[0][1] if pts else price
-        top = max([v for _, v in pts] + [price])
         p["aktif"] = False
-        p["alindi"] = {"fiyat": price, "tarih": datetime.now().strftime("%Y-%m-%d"),
-                       "ilk_fiyat": first, "en_yuksek": top, "tasarruf": round(max(0.0, first - price), 2)}
+        p["alindi"] = bought_record(p, price, datetime.now().strftime("%Y-%m-%d"))
         save_json(CONFIG, cfg)
         return p
     raise ValueError(f"'{pid}' bulunamadı.")
@@ -2281,6 +2325,9 @@ def unmark_bought(cfg_raw, pid):
         if p.get("id") == pid:
             p.pop("alindi", None)
             p["aktif"] = True
+            st = load_json(STATE, {})
+            if (st.get("_koruma") or {}).pop(pid, None) is not None:
+                save_json(STATE, st)
             save_json(CONFIG, cfg)
             return p
     raise ValueError(f"'{pid}' bulunamadı.")

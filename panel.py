@@ -334,6 +334,7 @@ def durum():
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
             "teklifler": st.get("teklifler") or [], "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
+            "koruma_gun": t.protection_days_left(cfg, p),
             "bekle": None if p.get("alindi") or st.get("son") is None else
             t.wait_advice(cfg, p, raw.get(p["id"]) or [], st["son"], st.get("analiz") or {}),
         })

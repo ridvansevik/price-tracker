@@ -312,6 +312,9 @@ function boughtCard(u) {
     <div><div class="price">${TL(a.fiyat)}</div>
       ${a.tasarruf > 0 ? `<span class="status s-hit">${TL(a.tasarruf)} tasarruf</span>` : '<span class="status s-far">Alındı</span>'}</div>
     <div class="kv"><span>Takibe başladığında <b>${TL(a.ilk_fiyat)}</b></span><span>Görülen en yüksek <b>${TL(a.en_yuksek)}</b></span></div>
+    ${u.koruma_gun ? (u.son != null && u.son < a.fiyat
+      ? `<div class="warn">💸 Ucuzladı: şimdi ${TL(u.son)} (${TL(a.fiyat - u.son)} daha ucuz${u.satici ? ' · ' + esc(u.satici) : ''}). İade süresindeysen iade edip yeniden alabilir ya da fiyat farkı isteyebilirsin.</div>`
+      : `<div class="verdict">🛡️ Fiyat koruması: ${u.koruma_gun} gün daha izleniyor${u.son != null ? ' · şu an en ucuz ' + TL(u.son) : ''}. Ödediğinin altına düşerse haber veririz.</div>`) : ''}
     <div class="actions"><button data-act="unbuy" data-id="${esc(u.id)}">Geri al (takibe devam)</button>
       <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
   </div>`;
