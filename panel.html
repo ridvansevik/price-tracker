@@ -140,6 +140,13 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .bpick label{display:flex;gap:8px;align-items:center;font-weight:500;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
 .bpick label span{margin-left:auto}
 .bm{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
+.colors{display:flex;flex-wrap:wrap;gap:6px;font-size:12px}
+.colors span{background:var(--chip);border-radius:6px;padding:2px 7px}
+.colors span.best{background:var(--good-bg);color:var(--good);font-weight:600}
+.src{width:100%;border-collapse:collapse;font-size:13px}
+.src td,.src th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+.src th{color:var(--muted);font-weight:600}
+.dot.iyi{background:var(--good)} .dot.uyari{background:var(--warn)} .dot.hata{background:var(--bad)}
 .thumb{width:44px;height:44px;object-fit:contain;border-radius:8px;background:#fff;flex:none}
 .top>div:first-of-type{flex:1;min-width:0}
 #search{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);min-width:0;flex:1;max-width:260px}
@@ -200,6 +207,11 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
       <div><h3>Fiyat değişimleri</h3><ul id="evP"></ul></div>
     </div>
   </details>
+  <details class="log" id="srcBox"><summary>Kaynak durumu <span id="srcSum" class="meta"></span></summary>
+    <div style="padding:0 14px 14px"><table class="src"><thead><tr><th></th><th>Kaynak</th><th>Son okunan teklif</th><th>Son başarılı okuma</th><th>Durum</th></tr></thead>
+      <tbody id="srcRows"></tbody></table><div id="srcNotes" class="meta" style="margin-top:8px"></div></div>
+  </details>
+  <details class="log" id="trashBox" hidden><summary>Son silinenler</summary><ul id="trash" class="bitems" style="padding:0 14px 14px"></ul></details>
   <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
   <div class="settings" id="localSettings">
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
@@ -260,6 +272,11 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="row">
     <label>Kısa ad <span>Özet satırında görünür</span><input type="text" name="kisa_ad" placeholder="ör. Cam"></label>
     <label class="check" style="align-self:end"><input type="checkbox" name="sadece_distributor"> Sadece distribütör / Türkiye garantili</label>
+  </div>
+  <label class="check"><input type="checkbox" name="rekor_dusus_bildirimi"> 📉 Fiyat görülen en düşüğün altına her indiğinde haber ver</label>
+  <div class="row">
+    <label>En az yüzde kaç düşerse <span>0 = her düşüşte</span><input type="number" name="min_dusus_yuzde" min="0" step="0.5"></label>
+    <label>En az kaç TL düşerse <span>0 = her düşüşte</span><input type="number" name="min_dusus_tl" min="0" step="1"></label>
   </div>
   </div></details>
   <div id="ferr" class="ferr"></div>
@@ -386,6 +403,9 @@ function card(u) {
       <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}
       ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a>
       <button class="x" data-act="ignore" data-id="${esc(u.id)}" data-seller="${esc(o.satici)}" title="Bu satıcıyı bu üründe yok say">✕</button></li>`).join('');
+  const cl = Object.entries(u.renk_fiyatlari || {}).sort((a, b) => a[1] - b[1]);
+  const colors = cl.length > 1 ? `<div class="colors" title="Her rengin en ucuz uygun teklifi">${cl.map(([c, v], i) =>
+      `<span class="${i ? '' : 'best'}">${esc(c)} ${TL(v)}</span>`).join('')}</div>` : '';
   const rest = (u.teklifler || []).slice(3);
   const more = rest.length ? `<details class="risky"><summary style="color:var(--muted)">Diğer teklifler (${rest.length}${u.teklif_sayisi > u.teklifler.length ? ' / toplam ' + u.teklif_sayisi : ''})</summary>
       ${rest.map(o => `<div>${TL(o.fiyat)} · <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}</a>${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}</div>`).join('')}</details>` : '';
@@ -404,6 +424,7 @@ function card(u) {
     ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
     ${u.bekle ? `<div class="verdict v-${esc(u.bekle.tavsiye)}">📅 ${esc(u.bekle.metin)}</div>` : ''}
     <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}${imp}</div>
+    ${colors}
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
     ${more}
     ${risky}
@@ -464,6 +485,26 @@ function renderEvents() {
   }).join('') : '<li class="meta">Henüz fiyat değişimi yok</li>';
 }
 
+function renderSources() {
+  const k = data.kaynak_durumu || {kaynaklar: [], aralar: [], hatalar: []};
+  const day = t => t ? t.slice(8, 10) + '.' + t.slice(5, 7) + ' ' + t.slice(11, 16) : '—';
+  const bad = k.kaynaklar.filter(x => x.durum !== 'iyi').length + k.aralar.length;
+  $('#srcSum').textContent = k.kaynaklar.length ? (bad ? `· ${bad} sorun` : '· hepsi okunuyor') : '';
+  $('#srcRows').innerHTML = k.kaynaklar.map(x => `<tr><td><span class="dot ${x.durum}"></span></td><td>${esc(x.kaynak)}</td>
+      <td>${x.son_sayi}</td><td>${esc(day(x.son_basari))}</td>
+      <td>${x.durum === 'iyi' ? 'Okunuyor' : `${x.bos_tur} turdur veri yok`}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="meta">İlk kontrolden sonra görünür</td></tr>';
+  const notes = k.aralar.map(a => `⏸️ ${esc(a.site)}: bot kontrolü / hız sınırı, ${esc(a.kadar)}'e kadar ara verildi`)
+    .concat(k.hatalar.slice(0, 5).map(h => `⚠️ ${esc(h.site)}: ${h.tur} tur üst üste okunamadı`));
+  $('#srcNotes').innerHTML = notes.join('<br>');
+}
+function renderTrash() {
+  const tr = data.silinenler || [];
+  $('#trashBox').hidden = !tr.length || !!data.uzak;
+  $('#trash').innerHTML = tr.map(x => `<li><span>${esc(x.ad)} <span class="meta">· ${esc(x.silinme || '')}</span></span>
+      <button data-restore="${esc(x.id)}">Geri yükle</button></li>`).join('');
+}
+
 function render() {
   const s = data.takip, now = data.simdi;
   const pill = $('#pill');
@@ -501,6 +542,7 @@ function render() {
   const q = ($('#search').value || '').trim().toLocaleLowerCase('tr');
   const items = sortItems(data.urunler.filter(u => !q || u.ad.toLocaleLowerCase('tr').includes(q)));
   if ($('#events').open) renderEvents();
+  renderSources(); renderTrash();
   $('#grid').innerHTML = items.length ? items.map(card).join('') : q ? '<div class="empty">Aramaya uyan ürün yok.</div>' 
     : data.urunler.length ? '' 
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
@@ -541,6 +583,8 @@ function openForm(u) {
     f.haric_kelimeler.value = u.haric_kelimeler.join(', '); f.min_fiyat.value = u.min_fiyat || '';
     f.yasakli_saticilar.value = (u.yasakli_saticilar || []).join(', ');
     f.max_fiyat.value = u.max_fiyat || ''; f.kisa_ad.value = u.kisa_ad || ''; f.sadece_distributor.checked = u.sadece_distributor;
+    f.rekor_dusus_bildirimi.checked = u.rekor_dusus_bildirimi; f.min_dusus_yuzde.value = u.min_dusus_yuzde || '';
+    f.min_dusus_tl.value = u.min_dusus_tl || '';
   }
   $('#dlg').showModal();
 }
@@ -551,6 +595,10 @@ $('#frm').addEventListener('submit', async ev => {
   for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'yasakli_saticilar', 'min_fiyat', 'max_fiyat', 'kisa_ad'])
     d[k] = f[k].value;
   d.sadece_distributor = f.sadece_distributor.checked;
+  if (editing) {
+    d.rekor_dusus_bildirimi = f.rekor_dusus_bildirimi.checked;
+    d.min_dusus_yuzde = f.min_dusus_yuzde.value || 0; d.min_dusus_tl = f.min_dusus_tl.value || 0;
+  }
   $('#fsave').disabled = true;
   try {
     if (editing) { d.id = editing; await api('/api/urun/guncelle', d); toast('Kaydedildi'); }
@@ -638,7 +686,7 @@ $('#grid').addEventListener('click', ev => {
     if (v === null) return;
     act('/api/urun/aldim', {id: u.id, fiyat: v.replace(/\./g, '').replace(',', '.')}, 'Hayırlı olsun! Takip durduruldu');
   }
-  if (el.dataset.act === 'del' && confirm(`"${u.ad}" takipten silinsin mi? Fiyat geçmişi dosyada kalır.`))
+  if (el.dataset.act === 'del' && confirm(`"${u.ad}" takipten silinsin mi? Fiyat geçmişi dosyada kalır; "Son silinenler"den geri yükleyebilirsin.`))
     act('/api/urun/sil', {id: u.id}, 'Silindi');
 });
 $('#grid').addEventListener('change', ev => {
@@ -679,6 +727,8 @@ $('#qSave').onclick = async () => {
     refresh();
   } catch (e) { toast('Hata: ' + e.message); }
 };
+
+$('#trash').onclick = ev => { const b = ev.target.closest('[data-restore]'); if (b) act('/api/urun/geri_yukle', {id: b.dataset.restore}, 'Ürün geri yüklendi'); };
 
 // ---- sepetler
 let basketId = null;

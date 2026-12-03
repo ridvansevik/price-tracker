@@ -1220,6 +1220,13 @@ def risk_reason(o):
 # ---------------------------------------------------------------- sağlık / özet
 def health_check(cfg, state, counts):
     h = state.setdefault("_saglik", {})
+    ks = state.setdefault("_kaynak", {})
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    for src, n in counts.items():
+        k = ks.setdefault(src, {})
+        k.update(son_kontrol=now, son_sayi=n)
+        if n:
+            k["son_basari"] = now
     for src, n in counts.items():
         key = f"{src}_bos"
         if n:
@@ -1232,6 +1239,28 @@ def health_check(cfg, state, counts):
                 notify(cfg, f"⚠️ {src} okunamıyor",
                        f"{src} 3 turdur veri vermiyor (engel / site değişikliği).\n"
                        "Diğer kaynaklarla devam ediliyor; kontrol etmekte fayda var.", oncelik=4)
+
+
+def source_status(state):
+    """Panel için: kaynakların son okunma durumu + bot/hız sınırı nedeniyle ara verilen siteler."""
+    h = state.get("_saglik") or {}
+    rows = []
+    for src, k in sorted((state.get("_kaynak") or {}).items()):
+        bos = h.get(f"{src}_bos", 0)
+        rows.append({"kaynak": src, "son_kontrol": k.get("son_kontrol"), "son_basari": k.get("son_basari"),
+                     "son_sayi": k.get("son_sayi", 0), "bos_tur": bos,
+                     "durum": "iyi" if not bos else ("uyari" if bos < 3 else "hata")})
+    pauses = []
+    for host, v in (state.get("_host_bekle") or {}).items():
+        if v.get("kadar", 0) > time.time():
+            pauses.append({"site": host, "kadar": datetime.fromtimestamp(v["kadar"]).strftime("%H:%M"),
+                           "kez": v.get("sayi", 1)})
+    fails = {}
+    for key, n in (state.get("_hata_sayac") or {}).items():
+        site = host_of(key) if key.startswith("http") else key
+        fails[site] = max(fails.get(site, 0), n)
+    return {"kaynaklar": rows, "aralar": pauses,
+            "hatalar": [{"site": k, "tur": v} for k, v in sorted(fails.items(), key=lambda x: -x[1])]}
 
 
 def top_lines(offers, n=3):
@@ -1740,6 +1769,8 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                        "puan": x.get("satici_puani")}
                       for x in sorted(offers, key=lambda y: y["fiyat"])[:15]],
         "teklif_sayisi": len(offers),
+        "renk_fiyatlari": {c: min(x["fiyat"] for x in offers if x["renk"] == c)
+                           for c in {x["renk"] for x in offers} if c and c != "-"},
     }
     if first_run and not bought:
         nfy(cfg, f"✅ Takip başladı: {p['ad']}",
@@ -2381,8 +2412,10 @@ def update_product(cfg_raw, pid, d):
                 if not links:
                     raise ValueError("En az bir link gerekli.")
                 p[k] = links
-            elif k in ("aktif", "sadece_distributor"):
+            elif k in ("aktif", "sadece_distributor", "rekor_dusus_bildirimi"):
                 p[k] = bool(v)
+            elif k in ("min_dusus_yuzde", "min_dusus_tl"):
+                p[k] = _num_or_0(v)
             elif k in ("ad", "kisa_ad"):
                 p[k] = str(v).strip()
         save_json(CONFIG, cfg)
@@ -2492,11 +2525,15 @@ def unmark_bought(cfg_raw, pid):
 
 
 def delete_product(cfg_raw, pid):
+    """Ürünü takipten çıkarır; ayarları 'silinenler' listesinde (son 10) saklanır, geri yüklenebilir."""
     cfg, _ = to_new_config(cfg_raw)
-    before = len(cfg["urunler"])
-    cfg["urunler"] = [p for p in cfg["urunler"] if p.get("id") != pid]
-    if len(cfg["urunler"]) == before:
+    gone = [p for p in cfg["urunler"] if p.get("id") == pid]
+    if not gone:
         raise ValueError(f"'{pid}' bulunamadı.")
+    cfg["urunler"] = [p for p in cfg["urunler"] if p.get("id") != pid]
+    trash = [x for x in cfg.get("silinenler") or [] if x.get("id") != pid]
+    trash.append(dict(gone[0], silinme=datetime.now().strftime("%Y-%m-%d %H:%M")))
+    cfg["silinenler"] = trash[-10:]
     for b in cfg.get("sepetler") or []:
         b["urunler"] = [x for x in b.get("urunler") or [] if x != pid]
     cfg["sepetler"] = [b for b in cfg.get("sepetler") or [] if len(b["urunler"]) >= 2]
@@ -2508,6 +2545,22 @@ def delete_product(cfg_raw, pid):
         for u in [u for u, m in st.items() if m.get("urun") == pid]:
             st.pop(u)
     save_json(STATE, state)
+
+
+def restore_product(cfg_raw, pid):
+    cfg, _ = to_new_config(cfg_raw)
+    trash = cfg.get("silinenler") or []
+    p = next((x for x in trash if x.get("id") == pid), None)
+    if not p:
+        raise ValueError(f"'{pid}' silinenler arasında yok.")
+    if any(x.get("id") == pid for x in cfg["urunler"]):
+        raise ValueError(f"'{pid}' kimlikli ürün zaten takipte.")
+    p = dict(p)
+    p.pop("silinme", None)
+    cfg["urunler"].append(p)
+    cfg["silinenler"] = [x for x in trash if x.get("id") != pid]
+    save_json(CONFIG, cfg)
+    return p
 
 
 def cmd_list(cfg):

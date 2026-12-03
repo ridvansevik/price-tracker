@@ -53,6 +53,14 @@ Kayıtlar sayfanın altında.
 
 **Tüm teklifler:** Kartta en ucuz 3 teklif görünür; "Diğer teklifler" açılınca en ucuz 15 teklifin kalanı listelenir.
 
+**Renge göre en ucuz:** Ürünün birden fazla rengi varsa kartta her rengin en ucuz fiyatı ayrı bir satırda gösterilir (en ucuzu yeşil). Tüm teklifler üzerinden hesaplanır, yani renk ilk 15 teklifte olmasa da görünür.
+
+**Bildirim eşikleri ürün bazında:** "Düzenle" penceresinden o ürüne özel en az düşüş yüzdesini / TL'yi ve "rekor düşüşte bildir" seçeneğini değiştirebilirsin. Boş bırakılanlar genel ayarı kullanır.
+
+**Kaynak durumu:** Sayfanın altındaki "Kaynak durumu" bölümü her kaynağın (Akakçe, Cimri, Epey, mağazalar) son kontrolde kaç teklif okuduğunu, en son ne zaman başarılı olduğunu ve şu an bekletilen siteleri (hız sınırı/engel) gösterir. Bir kaynak arka arkaya boş dönerse sarı/kırmızı olur.
+
+**Son silinenler:** Silinen ürün hemen kaybolmaz; son 10 silinen "Son silinenler" bölümünde durur ve "Geri yükle" ile ayarlarıyla birlikte geri gelir.
+
 **Hedef önerisi:** **Düzenle** penceresinde hedef fiyatın altında tek tıkla seçilebilen öneriler çıkar: son 30 / 90 günün en düşüğü, son kampanyadaki en düşük ve %5 düşük. Öneriler günlük ortanca fiyatlardan hesaplanır.
 
 **Yedek:** Sayfanın altındaki **⬇️ Yedek indir** ile `config.json`, `state.json`, fiyat geçmişi ve bildirim geçmişi tek bir zip olarak iner. Telefondan erişim PIN'i yedeğe girmez. Geri yüklemek için zip'teki dosyaları program klasörüne kopyala. Yedek sadece bu bilgisayardan indirilebilir.

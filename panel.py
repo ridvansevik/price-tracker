@@ -332,12 +332,15 @@ def durum():
             "linkler": p.get("linkler") or [], "kaynaklar": srcs,
             "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
-            "teklifler": st.get("teklifler") or [], "teklif_sayisi": st.get("teklif_sayisi"),
+            "teklifler": st.get("teklifler") or [], "teklif_sayisi": st.get("teklif_sayisi"), "renk_fiyatlari": st.get("renk_fiyatlari") or {},
             "hedef_onerileri": [] if p.get("alindi") else
             t.target_suggestions(cfg, raw.get(p["id"]) or [], st.get("son")),
             "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
             "koruma_gun": t.protection_days_left(cfg, p),
+            "rekor_dusus_bildirimi": bool(t.opt(cfg, p, "rekor_dusus_bildirimi", False)),
+            "min_dusus_yuzde": t.opt(cfg, p, "min_dusus_yuzde", 0) or 0,
+            "min_dusus_tl": t.opt(cfg, p, "min_dusus_tl", 0) or 0,
             "resim": p.get("resim") or (state.get("_resim") or {}).get(p["id"]),
             "sessiz_kadar": p.get("sessiz_kadar") if t.muted_until(p) else None,
             "bekle": None if p.get("alindi") or st.get("son") is None else
@@ -348,6 +351,9 @@ def durum():
     saved = sum((u["alindi"] or {}).get("tasarruf", 0) for u in items if u["alindi"])
     return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
             "otobaslat": autostart_get(), "toplam_tasarruf": saved,
+            "kaynak_durumu": t.source_status(state),
+            "silinenler": [{"id": x.get("id"), "ad": x.get("ad"), "silinme": x.get("silinme")}
+                           for x in reversed(cfg.get("silinenler") or [])],
             "tel_sessiz": (cfg.get("bildirim") or {}).get("tel_sessiz_saatler", t.TEL_SESSIZ_VARSAYILAN),
             "sepetler": [t.basket_status(cfg, state, b) for b in t.baskets(cfg)],
             "olaylar": {"bildirimler": t.recent_notifications(40), "degisimler": t.price_changes(prods, raw)},
@@ -510,6 +516,9 @@ class Handler(BaseHTTPRequestHandler):
                 t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
             elif path == "/api/sessiz_saatler":
                 t.set_quiet_hours(cfg, d.get("baslangic"), d.get("bitis"))
+            elif path == "/api/urun/geri_yukle":
+                t.restore_product(cfg, d.get("id", ""))
+                TAKIP.simdi()
             elif path == "/api/urun/sessiz":
                 t.mute_product(cfg, d.get("id", ""), d.get("saat", 0))
             elif path == "/api/urun/satici_yoksay":
