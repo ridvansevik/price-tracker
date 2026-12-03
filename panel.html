@@ -198,6 +198,7 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="settings" id="localSettings">
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
     <span class="sp"></span>
+    <a href="/api/yedek" download><button type="button" tabindex="-1" title="Ayarlar, fiyat geçmişi ve bildirimler tek zip dosyası">⬇️ Yedek indir</button></a>
     <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
   </div>
   <div class="settings" id="bmBox">
@@ -229,6 +230,7 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
     <label>Hedef fiyat (TL) <span>Altına inince acil bildirim</span><input type="number" name="hedef_fiyat" min="0" step="1"></label>
     <label>Erken uyarı (TL) <span>Tek seferlik "yaklaşıyor"</span><input type="number" name="erken_uyari_fiyat" min="0" step="1"></label>
   </div>
+  <div class="chips" id="fChips"></div>
   <label>Linkler <span>Her satıra bir link: Akakçe, Epey, Cimri, Hepsiburada ya da mağazanın ürün sayfası (Amazon, Trendyol, MediaMarkt…)</span>
     <textarea name="linkler" required placeholder="https://www.akakce.com/...&#10;https://www.amazon.com.tr/dp/..."></textarea></label>
   <details class="adv"><summary>Gelişmiş ayarlar <span class="meta">(yanlış ürünler geliyorsa)</span></summary><div class="advin">
@@ -367,6 +369,9 @@ function card(u) {
       <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}
       ${o.notlar && o.notlar.length ? `<span class="n">${esc(o.notlar.join(' · '))}</span>` : ''}</a>
       <button class="x" data-act="ignore" data-id="${esc(u.id)}" data-seller="${esc(o.satici)}" title="Bu satıcıyı bu üründe yok say">✕</button></li>`).join('');
+  const rest = (u.teklifler || []).slice(3);
+  const more = rest.length ? `<details class="risky"><summary style="color:var(--muted)">Diğer teklifler (${rest.length}${u.teklif_sayisi > u.teklifler.length ? ' / toplam ' + u.teklif_sayisi : ''})</summary>
+      ${rest.map(o => `<div>${TL(o.fiyat)} · <a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.satici)}</a>${o.renk && o.renk !== '-' ? ' · ' + esc(o.renk) : ''}${badges(o)}</div>`).join('')}</details>` : '';
   const imp = u.gecmis_aktarildi && u.gecmis_aktarildi.gun ? `<span class="meta" title="Takipten önceki günler Cimri'nin fiyat geçmişinden alındı">+${u.gecmis_aktarildi.gun} gün Cimri geçmişi</span>` : '';
   const risky = (u.riskli || []).length ? `<details class="risky"><summary>⚠️ ${u.riskli.length} daha ucuz ama riskli teklif (alarmda sayılmadı)</summary>
       ${u.riskli.map(r => `<div>${TL(r.fiyat)} · <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.satici)}</a> — ${esc(r.neden)}</div>`).join('')}</details>` : '';
@@ -383,6 +388,7 @@ function card(u) {
     ${u.bekle ? `<div class="verdict v-${esc(u.bekle.tavsiye)}">📅 ${esc(u.bekle.metin)}</div>` : ''}
     <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}${imp}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
+    ${more}
     ${risky}
     ${u.sessiz_kadar ? `<div class="muted">🔕 ${esc(u.sessiz_kadar.slice(8, 10) + '.' + u.sessiz_kadar.slice(5, 7) + ' ' + u.sessiz_kadar.slice(11, 16))}'e kadar sessiz — bildirimler sadece "Son olaylar"a yazılır</div>` : ''}
     <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
@@ -503,10 +509,12 @@ async function act(path, body, okMsg) {
 
 function openForm(u) {
   editing = u ? u.id : null;
-  const f = $('#frm'); f.reset(); $('#ferr').textContent = '';
+  const f = $('#frm'); f.reset(); $('#ferr').textContent = ''; $('#fChips').innerHTML = '';
   $('#ftitle').textContent = u ? 'Ürünü düzenle' : 'Ürün ekle';
   if (u) {
     f.ad.value = u.ad; f.hedef_fiyat.value = u.hedef_fiyat || ''; f.erken_uyari_fiyat.value = u.erken_uyari_fiyat || '';
+    $('#fChips').innerHTML = (u.hedef_onerileri || []).map(o =>
+      `<button type="button" data-v="${o.fiyat}" title="${esc(o.etiket)}">${esc(o.etiket)}: ${TL(o.fiyat)}</button>`).join('');
     f.linkler.value = u.linkler.join('\n'); f.zorunlu_kelimeler.value = u.zorunlu_kelimeler.join(', ');
     f.haric_kelimeler.value = u.haric_kelimeler.join(', '); f.min_fiyat.value = u.min_fiyat || '';
     f.yasakli_saticilar.value = (u.yasakli_saticilar || []).join(', ');
@@ -637,6 +645,8 @@ $('#bPin').addEventListener('click', () => {
   if (confirm('Yeni PIN üretilsin mi? Giriş yapmış telefonlar yeniden PIN girmek zorunda kalır.'))
     act('/api/telefon/pin', {}, 'Yeni PIN oluşturuldu');
 });
+
+$('#fChips').onclick = ev => { const b = ev.target.closest('[data-v]'); if (b) $('#frm').hedef_fiyat.value = b.dataset.v; };
 
 // ---- sepetler
 let basketId = null;

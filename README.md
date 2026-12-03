@@ -51,6 +51,14 @@ Kayıtlar sayfanın altında.
 
 **Satın aldım:** Ödediğin fiyatı yazarsın. Ürünün normal alarmları durur ve tasarrufun, takibe başladığın günün ortanca fiyatına göre hesaplanır. Toplam tasarruf üst çubukta görünür. "Geri al" ile takibe devam edebilirsin.
 
+**Tüm teklifler:** Kartta en ucuz 3 teklif görünür; "Diğer teklifler" açılınca en ucuz 15 teklifin kalanı listelenir.
+
+**Hedef önerisi:** **Düzenle** penceresinde hedef fiyatın altında tek tıkla seçilebilen öneriler çıkar: son 30 / 90 günün en düşüğü, son kampanyadaki en düşük ve %5 düşük. Öneriler günlük ortanca fiyatlardan hesaplanır.
+
+**Yedek:** Sayfanın altındaki **⬇️ Yedek indir** ile `config.json`, `state.json`, fiyat geçmişi ve bildirim geçmişi tek bir zip olarak iner. Telefondan erişim PIN'i yedeğe girmez. Geri yüklemek için zip'teki dosyaları program klasörüne kopyala. Yedek sadece bu bilgisayardan indirilebilir.
+
+Aynı linki ikinci kez eklemeye çalışırsan panel hangi ürünün zaten takipte olduğunu söyler.
+
 **Son olaylar:** Sayfanın altındaki "Son olaylar" bölümünde gönderilen son 40 bildirim ve ürünlerin fiyat değişimleri (saatlik, %0,5 ve üstü) listelenir. Telefonda kaçırdığın bildirimi buradan görürsün. Bildirimler `bildirimler.jsonl` dosyasında tutulur (git'e gitmez).
 
 **Sessize alma:** Kartta "🔔 Bildirim açık" menüsünden ürünü 1 gün ya da 1 hafta sessize alabilirsin. Bu sürede o ürünün bildirimleri gönderilmez, sadece "Son olaylar"a 🔕 ile yazılır. Süre dolunca kendiliğinden açılır.

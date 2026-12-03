@@ -1713,7 +1713,8 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                        "renk": x["renk"], "kaynak": x["kaynak"], "link": x["link"],
                        "notlar": x.get("notlar") or [], "kargo": x.get("kargo"), "guven": x.get("guven"),
                        "puan": x.get("satici_puani")}
-                      for x in sorted(offers, key=lambda y: y["fiyat"])[:5]],
+                      for x in sorted(offers, key=lambda y: y["fiyat"])[:15]],
+        "teklif_sayisi": len(offers),
     }
     if first_run and not bought:
         nfy(cfg, f"✅ Takip başladı: {p['ad']}",
@@ -2249,6 +2250,41 @@ def _words(v):
     return [w.strip() for w in v or [] if w and w.strip()]
 
 
+def _link_key(u):
+    return u.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower().replace("://www.", "://")
+
+
+def target_suggestions(cfg, points, cur):
+    """Fiyat geçmişinden hedef önerileri: [{etiket, fiyat}]. Günlük ortancalar kullanılır,
+    tek seferlik hatalı ilanlar öneriyi bozmasın."""
+    if cur is None:
+        return []
+    now = datetime.now()
+    days = {}
+    for t, v in points:
+        days.setdefault(t.date(), []).append(v)
+    med = {d: sorted(v)[len(v) // 2] for d, v in days.items()}
+    out = []
+
+    def add(label, v):
+        v = int(v // 10 * 10)
+        if v > 0 and v < cur and all(abs(v - o["fiyat"]) > cur * 0.003 for o in out):
+            out.append({"etiket": label, "fiyat": v})
+
+    for n in (30, 90):
+        vals = [v for d, v in med.items() if (now.date() - d).days < n]
+        if len(vals) >= max(5, n // 6):
+            add(f"{n} günün en düşüğü", min(vals))
+    evs = [e for e in campaign_days(cfg, now.year - 1) + campaign_days(cfg, now.year) if e[1] < now.date()]
+    for st, en, name in reversed(evs):
+        vals = [v for d, v in med.items() if st <= d <= en]
+        if vals:
+            add(f"Son kampanyada ({name})", min(vals))
+            break
+    add("%5 düşük", cur * 0.95)
+    return sorted(out, key=lambda o: -o["fiyat"])
+
+
 def add_product(cfg_raw, d):
     """d: ad, linkler, hedef_fiyat, erken_uyari_fiyat, min_fiyat, max_fiyat, zorunlu_kelimeler,
     haric_kelimeler, sadece_distributor, kisa_ad, id. Hata varsa ValueError."""
@@ -2268,6 +2304,10 @@ def add_product(cfg_raw, d):
     bad = [u for u in links if not re.match(r"https?://", u)]
     if bad:
         raise ValueError(f"Link değil: {bad[0]}")
+    keys = {_link_key(u) for u in links}
+    for other in cfg["urunler"]:
+        if any(_link_key(u) in keys for u in other.get("linkler") or []):
+            raise ValueError(f"Bu ürün zaten takipte: \"{other['ad']}\". Hedefi değiştirmek için o kartta Düzenle'ye bas.")
     p = {"id": pid, "ad": ad, "aktif": True,
          "hedef_fiyat": _num_or_0(d.get("hedef_fiyat")), "erken_uyari_fiyat": _num_or_0(d.get("erken_uyari_fiyat")),
          "linkler": links, "sadece_distributor": bool(d.get("sadece_distributor"))}

@@ -332,7 +332,10 @@ def durum():
             "linkler": p.get("linkler") or [], "kaynaklar": srcs,
             "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
-            "teklifler": st.get("teklifler") or [], "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
+            "teklifler": st.get("teklifler") or [], "teklif_sayisi": st.get("teklif_sayisi"),
+            "hedef_onerileri": [] if p.get("alindi") else
+            t.target_suggestions(cfg, raw.get(p["id"]) or [], st.get("son")),
+            "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
             "koruma_gun": t.protection_days_left(cfg, p),
             "sessiz_kadar": p.get("sessiz_kadar") if t.muted_until(p) else None,
@@ -407,6 +410,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"hata": "giriş gerekli"})
         if path == "/":
             return self._send(200, HTML.read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/yedek":
+            if kim != "yerel":
+                return self._send(403, {"hata": "Yedek sadece bu bilgisayardan indirilebilir."})
+            return self._yedek()
         if path == "/api/durum":
             d = durum()
             d["uzak"] = kim == "ag"
@@ -414,6 +421,25 @@ class Handler(BaseHTTPRequestHandler):
                 d["telefon"] = telefon_bilgisi()
             return self._send(200, d)
         self._send(404, {"hata": "yok"})
+
+    def _yedek(self):
+        """Ayarlar + durum + fiyat geçmişi + bildirimler tek zip (PIN / oturum dosyası hariç)."""
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in (t.CONFIG, t.STATE, t.HISTORY, t.NOTIFS):
+                if f.exists():
+                    z.write(f, f.name)
+        data = buf.getvalue()
+        name = time.strftime("fiyat-takibi-yedek-%Y%m%d-%H%M.zip")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     SADECE_YEREL = {"/api/kapat", "/api/otobaslat", "/api/telefon", "/api/telefon/pin"}
 
