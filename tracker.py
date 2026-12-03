@@ -41,8 +41,9 @@ WINDOWS = sys.platform == "win32"
 
 
 def set_data_dir(d):
-    global DATA, CONFIG, STATE, HISTORY, LOG
+    global DATA, CONFIG, STATE, HISTORY, LOG, NOTIFS
     DATA = Path(d).resolve()
+    NOTIFS = DATA / "bildirimler.jsonl"
     CONFIG = DATA / "config.json"
     STATE = DATA / "state.json"
     HISTORY = DATA / "fiyat_gecmisi.csv"
@@ -477,10 +478,64 @@ def scrape_akakce(cfg, state, prods):
 
 
 # ---------------------------------------------------------------- bildirim
+def remember_notification(title, body, url, oncelik, keep=300):
+    """Panelde 'Son olaylar' için bildirimleri bildirimler.jsonl'e yazar (son `keep` tanesi tutulur)."""
+    try:
+        rec = json.dumps({"t": datetime.now().strftime("%Y-%m-%d %H:%M"), "baslik": title, "govde": body,
+                          "link": url, "oncelik": oncelik}, ensure_ascii=False)
+        with NOTIFS.open("a", encoding="utf-8") as f:
+            f.write(rec + "\n")
+        if NOTIFS.stat().st_size > keep * 1500:
+            lines = NOTIFS.read_text(encoding="utf-8").splitlines()[-keep:]
+            NOTIFS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def recent_notifications(n=40):
+    if not NOTIFS.exists():
+        return []
+    out = []
+    for line in NOTIFS.read_text(encoding="utf-8").splitlines()[-n:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out[::-1]
+
+
+def price_changes(prods, raw, n=30, min_pct=0.5):
+    """Fiyat geçmişinden son değişiklikler: [{t, urun, ad, eski, yeni}] (en yeni önce).
+    Bir saatlik dalgalanmalar sayılmaz: her saatin en düşüğü karşılaştırılır."""
+    names = {p["id"]: p.get("kisa_ad") or p["ad"] for p in prods}
+    ev = []
+    for pid, pts in raw.items():
+        hourly = {}
+        for d, v in pts:
+            k = d.strftime("%Y-%m-%d %H:00")
+            hourly[k] = min(v, hourly.get(k, v))
+        prev = None
+        for k, v in sorted(hourly.items()):
+            if prev is not None and abs(v - prev) >= prev * min_pct / 100:
+                ev.append({"t": k, "urun": pid, "ad": names.get(pid, pid), "eski": prev, "yeni": v})
+            prev = v
+    return sorted(ev, key=lambda e: e["t"], reverse=True)[:n]
+
+
+def muted_until(p):
+    """Ürün sessize alınmışsa bitiş zamanı (datetime), değilse None."""
+    try:
+        t = datetime.fromisoformat(p.get("sessiz_kadar") or "")
+    except ValueError:
+        return None
+    return t if t > datetime.now() else None
+
+
 def notify(cfg, title, body, url=None, oncelik=5):
     """oncelik: 1-5 (ntfy). 5 = acil (sesli alarm), 2 = sessiz özet."""
     b = cfg.get("bildirim", {})
     log(f"BİLDİRİM[{oncelik}]: {title} | {body.replace(chr(10), ' / ')}")
+    remember_notification(title, body, url, oncelik)
     if b.get("windows", True) and WINDOWS:
         try:
             quiet = pc_quiet_now(b)
@@ -1556,6 +1611,14 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     """En ucuzu bulur, geçmişe yazar, alarm bildirimlerini gönderir. Döner: (özet, renkli özet)."""
     per = state.setdefault("_urun", {})
     first_run = p["id"] not in per
+    mu = muted_until(p)
+
+    def nfy(cfg, title, body, url=None, oncelik=5):
+        if mu:   # sessize alınmış: bildirim gönderme, sadece kaydet
+            log(f"SESSİZ ({mu:%d.%m %H:%M}'e kadar): {title}")
+            remember_notification("🔕 " + title, body, url, 1)
+        else:
+            notify(cfg, title, body, url, oncelik)
     o = min(offers, key=lambda x: x["fiyat"])
     label = p.get("kisa_ad") or p["ad"]
 
@@ -1608,34 +1671,34 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
         prot = state.setdefault("_koruma", {})
         prev_alert = prot.get(p["id"])
         if o["fiyat"] <= paid - step and (prev_alert is None or o["fiyat"] <= prev_alert - step):
-            notify(cfg, f"💸 Aldığın ürün ucuzladı: {p['ad']} {tl(o['fiyat'])}",
+            nfy(cfg, f"💸 Aldığın ürün ucuzladı: {p['ad']} {tl(o['fiyat'])}",
                    f"Sen {tl(paid)} ödedin, şimdi {tl(paid - o['fiyat'])} daha ucuz — {shop}\n"
                    "İade süresi içindeysen iade edip yeniden alabilir ya da satıcıdan fiyat farkı isteyebilirsin.\n"
                    f"{body}", o["link"], oncelik=5)
             prot[p["id"]] = o["fiyat"]
     elif crossed(target):
-        notify(cfg, f"🚨 HEDEF! {p['ad']}: {tl(o['fiyat'])}",
+        nfy(cfg, f"🚨 HEDEF! {p['ad']}: {tl(o['fiyat'])}",
                f"{tl(target)} altına indi — {shop} ({o['kaynak']})\n{alarm_body}", o["link"], oncelik=5)
         if cfg.get("alarmda_linki_ac", True):
             open_link(o["link"])
     elif crossed(early) and o["fiyat"] >= target:
-        notify(cfg, f"👀 Yaklaşıyor: {p['ad']} {tl(o['fiyat'])}",
+        nfy(cfg, f"👀 Yaklaşıyor: {p['ad']} {tl(o['fiyat'])}",
                f"{tl(early)} altına indi (hedef {tl(target)}) — {shop}\n{alarm_body}", o["link"], oncelik=4)
     elif lowest and opt(cfg, p, "rekor_dusus_bildirimi", False) and not first_run:
         drop = lowest - o["fiyat"]
         if drop > 0 and drop >= opt(cfg, p, "min_dusus_tl", 0) and drop >= lowest * opt(cfg, p, "min_dusus_yuzde", 0) / 100:
-            notify(cfg, f"📉 {p['ad']}: {tl(o['fiyat'])}",
+            nfy(cfg, f"📉 {p['ad']}: {tl(o['fiyat'])}",
                    f"Rekor düşüş −{tl(drop)} — {shop}\n{alarm_body}", o["link"], oncelik=4)
 
     # stoğa girdi: ürün tamamen tükenmişti / bir mağaza stoğa aldı (en ucuza yakınsa)
     if bought:
         pass
     elif back_in_stock and not first_run:
-        notify(cfg, f"🟢 Yeniden satışta: {p['ad']}", f"{tl(o['fiyat'])} — {shop}\n{body}", o["link"], oncelik=4)
+        nfy(cfg, f"🟢 Yeniden satışta: {p['ad']}", f"{tl(o['fiyat'])} — {shop}\n{body}", o["link"], oncelik=4)
     else:
         for ev in [e for e in state.get("_stoga_girdi") or [] if e["urun"] == p["id"]]:
             if ev["fiyat"] <= o["fiyat"] * 1.03 and not first_run:
-                notify(cfg, f"🟢 Stoğa girdi: {p['ad']} — {ev['satici']}",
+                nfy(cfg, f"🟢 Stoğa girdi: {p['ad']} — {ev['satici']}",
                        f"{tl(ev['fiyat'])} (şu an en ucuz {tl(o['fiyat'])})", ev["link"], oncelik=4)
 
     per[p["id"]] = {
@@ -1653,7 +1716,7 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                       for x in sorted(offers, key=lambda y: y["fiyat"])[:5]],
     }
     if first_run and not bought:
-        notify(cfg, f"✅ Takip başladı: {p['ad']}",
+        nfy(cfg, f"✅ Takip başladı: {p['ad']}",
                (f"Hedef {tl(target)}\n" if target else "") + body, o["link"], oncelik=3)
     return summary, summary_c
 
@@ -2314,6 +2377,21 @@ def ignore_seller(cfg_raw, pid, seller):
             lst = p.setdefault("yasakli_saticilar", [])
             if simple(seller) not in (simple(x) for x in lst):
                 lst.append(seller)
+            save_json(CONFIG, cfg)
+            return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def mute_product(cfg_raw, pid, hours):
+    """Ürünün bildirimlerini `hours` saat sustur (0 = sesi aç)."""
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") == pid:
+            h = float(hours or 0)
+            if h > 0:
+                p["sessiz_kadar"] = (datetime.now() + timedelta(hours=h)).isoformat(timespec="minutes")
+            else:
+                p.pop("sessiz_kadar", None)
             save_json(CONFIG, cfg)
             return p
     raise ValueError(f"'{pid}' bulunamadı.")

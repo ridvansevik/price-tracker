@@ -335,6 +335,7 @@ def durum():
             "teklifler": st.get("teklifler") or [], "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
             "koruma_gun": t.protection_days_left(cfg, p),
+            "sessiz_kadar": p.get("sessiz_kadar") if t.muted_until(p) else None,
             "bekle": None if p.get("alindi") or st.get("son") is None else
             t.wait_advice(cfg, p, raw.get(p["id"]) or [], st["son"], st.get("analiz") or {}),
         })
@@ -344,6 +345,7 @@ def durum():
     return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
             "otobaslat": autostart_get(), "toplam_tasarruf": saved,
             "sepetler": [t.basket_status(cfg, state, b) for b in t.baskets(cfg)],
+            "olaylar": {"bildirimler": t.recent_notifications(40), "degisimler": t.price_changes(prods, raw)},
             "eski_config": cfg.get("urunler") is None}
 
 
@@ -478,6 +480,8 @@ class Handler(BaseHTTPRequestHandler):
                 t.update_product(cfg, d.pop("id", ""), d)
             elif path == "/api/urun/aldim":
                 t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
+            elif path == "/api/urun/sessiz":
+                t.mute_product(cfg, d.get("id", ""), d.get("saat", 0))
             elif path == "/api/urun/satici_yoksay":
                 t.ignore_seller(cfg, d.get("id", ""), d.get("satici", ""))
             elif path == "/api/urun/geri_al":

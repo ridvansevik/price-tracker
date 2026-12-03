@@ -16,3 +16,4 @@ venv/
 .claude/
 tracker.lock
 panel_erisim.json
+bildirimler.jsonl

@@ -51,6 +51,12 @@ Kayıtlar sayfanın altında.
 
 **Satın aldım:** Ödediğin fiyatı yazarsın. Ürünün normal alarmları durur ve tasarrufun, takibe başladığın günün ortanca fiyatına göre hesaplanır. Toplam tasarruf üst çubukta görünür. "Geri al" ile takibe devam edebilirsin.
 
+**Son olaylar:** Sayfanın altındaki "Son olaylar" bölümünde gönderilen son 40 bildirim ve ürünlerin fiyat değişimleri (saatlik, %0,5 ve üstü) listelenir. Telefonda kaçırdığın bildirimi buradan görürsün. Bildirimler `bildirimler.jsonl` dosyasında tutulur (git'e gitmez).
+
+**Sessize alma:** Kartta "🔔 Bildirim açık" menüsünden ürünü 1 gün ya da 1 hafta sessize alabilirsin. Bu sürede o ürünün bildirimleri gönderilmez, sadece "Son olaylar"a 🔕 ile yazılır. Süre dolunca kendiliğinden açılır.
+
+**Sıralama:** Ürün listesinin üstündeki menüden eklenme sırası, hedefe en yakın, son 24 saatte en çok düşen ya da ada göre sıralayabilirsin. Seçim tarayıcıda hatırlanır.
+
 **Fiyat koruması:** Aldığın ürün 14 gün daha izlenir (`fiyat_koruma_gun`). En ucuz fiyat ödediğinin en az 250 TL altına inerse (`fiyat_koruma_min_tl`) 💸 bildirimi gelir; iade süresi içindeysen iade edip yeniden alabilir ya da satıcıdan fiyat farkı isteyebilirsin. Fiyat daha da düşerse yeniden haber verir. Kalan süre ürün kartında görünür.
 
 **Stoğa girdi bildirimi:** Tükenmiş bir ürün yeniden satışa çıkınca 🟢 bildirimi gelir. Bir mağaza ürünü en ucuz fiyata yakın bir fiyatla stoğa aldığında da aynı bildirim gelir.

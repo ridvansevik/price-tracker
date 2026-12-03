@@ -140,6 +140,19 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .bpick label{display:flex;gap:8px;align-items:center;font-weight:500;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
 .bpick label span{margin-left:auto}
 .bm{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
+.tools{display:flex;gap:10px;align-items:center;margin:0 0 10px;font-size:13px;flex-wrap:wrap}
+select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+.actions select{font-size:13px;padding:6px}
+.muted{font-size:12px;color:var(--warn)}
+.events{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:0 14px 14px}
+.events h3{font-size:13px;margin:4px 0 6px;color:var(--muted);font-weight:600}
+.events ul{list-style:none;margin:0;padding:0;font-size:13px;max-height:340px;overflow:auto}
+.events li{padding:5px 0;border-bottom:1px solid var(--line)}
+.events li .when{color:var(--muted);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.events li .b{color:var(--muted);font-size:12px;display:block;white-space:pre-line}
+.events a{color:var(--text);text-decoration:none;font-weight:600} .events a:hover{text-decoration:underline}
+.events .dn{color:var(--good);font-weight:600} .events .up{color:var(--bad);font-weight:600}
+@media (max-width:560px){ .events{grid-template-columns:1fr} }
 .phone{display:flex;flex-direction:column;gap:8px;width:100%}
 .phone .info{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:13px}
 .phone .big{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:1px;color:var(--text)}
@@ -167,7 +180,20 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
   <div class="bhead" id="bHead" hidden><h2>🛒 Sepetler</h2><span class="meta">Toplamı hedefin altına inince tek bildirim gelir</span><span class="sp"></span>
     <button id="bBasket">+ Sepet oluştur</button></div>
   <div id="baskets" class="baskets"></div>
+  <div class="tools"><label for="sort" class="meta">Sırala</label>
+    <select id="sort">
+      <option value="ekleme">Eklenme sırası</option>
+      <option value="hedef">Hedefe en yakın</option>
+      <option value="dusus">Son 24 saatte en çok düşen</option>
+      <option value="ad">Ada göre</option>
+    </select></div>
   <div id="grid" class="grid"></div>
+  <details class="log" id="events"><summary>Son olaylar (bildirimler ve fiyat değişimleri)</summary>
+    <div class="events">
+      <div><h3>Gönderilen bildirimler</h3><ul id="evN"></ul></div>
+      <div><h3>Fiyat değişimleri</h3><ul id="evP"></ul></div>
+    </div>
+  </details>
   <details class="log"><summary>Kayıtlar (son 60 satır)</summary><pre id="log"></pre></details>
   <div class="settings" id="localSettings">
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
@@ -358,8 +384,13 @@ function card(u) {
     <div class="sparkwrap" data-act="chart" data-id="${esc(u.id)}" title="Büyük grafik">${spark(u.gecmis, u.hedef_fiyat)}${imp}</div>
     ${offers ? `<ul class="offers">${offers}</ul>` : ''}
     ${risky}
+    ${u.sessiz_kadar ? `<div class="muted">🔕 ${esc(u.sessiz_kadar.slice(8, 10) + '.' + u.sessiz_kadar.slice(5, 7) + ' ' + u.sessiz_kadar.slice(11, 16))}'e kadar sessiz — bildirimler sadece "Son olaylar"a yazılır</div>` : ''}
     <div class="actions"><button data-act="buy" data-id="${esc(u.id)}" ${u.son == null ? 'disabled' : ''}>Satın aldım</button>
       <button data-act="edit" data-id="${esc(u.id)}">Düzenle</button>
+      <select data-act="mute" data-id="${esc(u.id)}" title="Bu ürünün bildirimlerini sustur">
+        <option value="">${u.sessiz_kadar ? '🔕 Sessiz' : '🔔 Bildirim açık'}</option>
+        ${u.sessiz_kadar ? '<option value="0">🔔 Sesi aç</option>' : ''}
+        <option value="24">🔕 1 gün sessiz</option><option value="168">🔕 1 hafta sessiz</option></select>
       <button class="danger" data-act="del" data-id="${esc(u.id)}">Sil</button></div>
   </div>`;
 }
@@ -381,6 +412,33 @@ function basketCard(b) {
     <div class="actions"><button data-bact="edit" data-id="${esc(b.id)}">Düzenle</button>
       <button class="danger" data-bact="del" data-id="${esc(b.id)}">Sil</button></div>
   </div>`;
+}
+
+function drop24(u) {
+  const g = u.gecmis || []; if (!g.length || u.son == null) return 0;
+  const since = Date.now() - 864e5;
+  const old = g.find(p => new Date(p[0].replace(' ', 'T')).getTime() >= since) || g[g.length - 1];
+  return (old[1] - u.son) / old[1];
+}
+function sortItems(items) {
+  const k = $('#sort').value, idx = new Map(items.map((u, i) => [u.id, i]));
+  const gap = u => u.son == null ? 9 : u.hedef_fiyat ? (u.son - u.hedef_fiyat) / u.hedef_fiyat : 5;
+  const f = {ekleme: (a, b) => idx.get(a.id) - idx.get(b.id), hedef: (a, b) => gap(a) - gap(b),
+             dusus: (a, b) => drop24(b) - drop24(a), ad: (a, b) => a.ad.localeCompare(b.ad, 'tr')}[k];
+  return items.sort((a, b) => (!!a.alindi - !!b.alindi) || (!!b.aktif - !!a.aktif) * (k === 'ekleme' ? 0 : 1) || f(a, b));
+}
+function renderEvents() {
+  const ev = data.olaylar || {bildirimler: [], degisimler: []};
+  const day = t => t.slice(8, 10) + '.' + t.slice(5, 7) + ' ' + t.slice(11, 16);
+  $('#evN').innerHTML = ev.bildirimler.length ? ev.bildirimler.map(n => `<li><span class="when">${esc(day(n.t))}</span>
+      ${n.link ? `<a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.baslik)}</a>` : esc(n.baslik)}
+      <span class="b">${esc((n.govde || '').split('\n').slice(0, 3).join('\n'))}</span></li>`).join('')
+    : '<li class="meta">Henüz bildirim yok</li>';
+  $('#evP').innerHTML = ev.degisimler.length ? ev.degisimler.map(c => {
+    const d = c.yeni - c.eski, cls = d < 0 ? 'dn' : 'up';
+    return `<li><span class="when">${esc(day(c.t))}</span>${esc(c.ad)}: ${TL(c.eski)} → <b>${TL(c.yeni)}</b>
+      <span class="${cls}">${d < 0 ? '▼' : '▲'} ${TL(Math.abs(d))} (%${nf.format(Math.abs(d) / c.eski * 100)})</span></li>`;
+  }).join('') : '<li class="meta">Henüz fiyat değişimi yok</li>';
 }
 
 function render() {
@@ -414,7 +472,8 @@ function render() {
   const sepet = data.sepetler || [];
   $('#bHead').hidden = data.urunler.filter(u => !u.alindi).length < 2 && !sepet.length;
   $('#baskets').innerHTML = sepet.map(basketCard).join('');
-  const items = [...data.urunler].sort((a, b) => (!!a.alindi - !!b.alindi));
+  const items = sortItems([...data.urunler]);
+  if ($('#events').open) renderEvents();
   $('#grid').innerHTML = items.length ? items.map(card).join('')
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
   const pre = $('#log'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
@@ -553,7 +612,12 @@ $('#grid').addEventListener('click', ev => {
     act('/api/urun/sil', {id: u.id}, 'Silindi');
 });
 $('#grid').addEventListener('change', ev => {
-  const el = ev.target; if (el.dataset.act !== 'toggle') return;
+  const el = ev.target;
+  if (el.dataset.act === 'mute' && el.value !== '') {
+    const h = +el.value;
+    return act('/api/urun/sessiz', {id: el.dataset.id, saat: h}, h ? (h === 24 ? '1 gün sessiz' : '1 hafta sessiz') : 'Bildirimler açıldı');
+  }
+  if (el.dataset.act !== 'toggle') return;
   act('/api/urun/guncelle', {id: el.dataset.id, aktif: el.checked}, el.checked ? 'Takip açıldı' : 'Takip kapatıldı');
 });
 
@@ -688,6 +752,10 @@ $('#bmLink').onclick = ev => { ev.preventDefault(); toast('Tıklama değil: dü�
   $('#q').value = u;
   $('#qf').requestSubmit();
 })();
+
+try { $('#sort').value = localStorage.getItem('fp_sirala') || 'ekleme'; } catch (e) {}
+$('#sort').addEventListener('change', () => { try { localStorage.setItem('fp_sirala', $('#sort').value); } catch (e) {} render(); });
+$('#events').addEventListener('toggle', () => { if ($('#events').open && data) renderEvents(); });
 
 refresh();
 setInterval(refresh, 4000);
