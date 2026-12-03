@@ -140,6 +140,11 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 .bpick label{display:flex;gap:8px;align-items:center;font-weight:500;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
 .bpick label span{margin-left:auto}
 .bm{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
+.thumb{width:44px;height:44px;object-fit:contain;border-radius:8px;background:#fff;flex:none}
+.top>div:first-of-type{flex:1;min-width:0}
+#search{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);min-width:0;flex:1;max-width:260px}
+.quiet{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.quiet input{width:84px;padding:6px 8px}
 .tools{display:flex;gap:10px;align-items:center;margin:0 0 10px;font-size:13px;flex-wrap:wrap}
 select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
 .actions select{font-size:13px;padding:6px}
@@ -180,7 +185,8 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="bhead" id="bHead" hidden><h2>🛒 Sepetler</h2><span class="meta">Toplamı hedefin altına inince tek bildirim gelir</span><span class="sp"></span>
     <button id="bBasket">+ Sepet oluştur</button></div>
   <div id="baskets" class="baskets"></div>
-  <div class="tools"><label for="sort" class="meta">Sırala</label>
+  <div class="tools"><input id="search" type="search" placeholder="Ürün ara…" aria-label="Ürün ara">
+    <label for="sort" class="meta">Sırala</label>
     <select id="sort">
       <option value="ekleme">Eklenme sırası</option>
       <option value="hedef">Hedefe en yakın</option>
@@ -200,6 +206,13 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
     <span class="sp"></span>
     <a href="/api/yedek" download><button type="button" tabindex="-1" title="Ayarlar, fiyat geçmişi ve bildirimler tek zip dosyası">⬇️ Yedek indir</button></a>
     <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
+  </div>
+  <div class="settings quiet" id="quietBox">
+    <span>🌙 Telefonda gece sessizliği</span>
+    <input id="qStart" type="text" inputmode="numeric" placeholder="23:00" aria-label="Başlangıç"> –
+    <input id="qEnd" type="text" inputmode="numeric" placeholder="08:00" aria-label="Bitiş">
+    <button id="qSave">Kaydet</button>
+    <span class="meta">Bu saatlerde 📉 düşüş, 💳 kampanya, 🟢 stok bildirimleri sessiz gelir; 🚨 hedef ve 💸 fiyat koruması yine çalar. Kapatmak için iki kutuyu da boşalt.</span>
   </div>
   <div class="settings" id="bmBox">
     <a id="bmLink" class="bm" href="#" title="Yer imleri çubuğuna sürükle">📌 Fiyatı takip et</a>
@@ -333,10 +346,14 @@ function spark(points, target) {
     <div class="kv" style="justify-content:space-between;font-size:12px"><span>${esc(first)}</span><span>${esc(last)}</span></div>`;
 }
 
+function thumb(u) {
+  return u.resim ? `<img class="thumb" src="${esc(u.resim)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+}
+
 function boughtCard(u) {
   const a = u.alindi;
   return `<div class="card bought">
-    <div class="top"><div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(a.tarih)} tarihinde alındı</div></div></div>
+    <div class="top">${thumb(u)}<div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(a.tarih)} tarihinde alındı</div></div></div>
     <div><div class="price">${TL(a.fiyat)}</div>
       ${a.tasarruf > 0 ? `<span class="status s-hit">${TL(a.tasarruf)} tasarruf</span>` : '<span class="status s-far">Alındı</span>'}</div>
     <div class="kv"><span>Takibe başladığında <b>${TL(a.ilk_fiyat)}</b></span><span>Görülen en yüksek <b>${TL(a.en_yuksek)}</b></span></div>
@@ -377,7 +394,7 @@ function card(u) {
       ${u.riskli.map(r => `<div>${TL(r.fiyat)} · <a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.satici)}</a> — ${esc(r.neden)}</div>`).join('')}</details>` : '';
   const src = Object.entries(u.kaynaklar).map(([k, v]) => `${k} ${v}`).join(', ');
   return `<div class="card ${u.aktif ? '' : 'off'}">
-    <div class="top"><div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(src)}</div></div>
+    <div class="top">${thumb(u)}<div><div class="name">${esc(u.ad)}</div><div class="meta">${esc(src)}</div></div>
       <label class="switch"><input type="checkbox" data-act="toggle" data-id="${esc(u.id)}" ${u.aktif ? 'checked' : ''}> ${u.aktif ? 'Takipte' : 'Kapalı'}</label></div>
     <div><div class="price">${TL(u.son)} ${u.zaman ? `<small>${esc(u.zaman.slice(11))}</small>` : ''}</div>${st}</div>
     <div class="kv"><span>Hedef <b>${u.hedef_fiyat ? TL(u.hedef_fiyat) : '—'}</b></span>
@@ -466,6 +483,9 @@ function render() {
   $('#saved').textContent = 'Toplam tasarruf: ' + TL(data.toplam_tasarruf);
   if (document.activeElement !== $('#auto')) $('#auto').checked = data.otobaslat;
   $('#localSettings').hidden = !!data.uzak;
+  if (data.tel_sessiz && ![$('#qStart'), $('#qEnd')].includes(document.activeElement) && !$('#qStart')._dirty) {
+    $('#qStart').value = data.tel_sessiz.baslangic || ''; $('#qEnd').value = data.tel_sessiz.bitis || '';
+  }
   const ph = data.telefon;
   $('#phoneBox').hidden = !ph;
   if (ph) {
@@ -478,9 +498,11 @@ function render() {
   const sepet = data.sepetler || [];
   $('#bHead').hidden = data.urunler.filter(u => !u.alindi).length < 2 && !sepet.length;
   $('#baskets').innerHTML = sepet.map(basketCard).join('');
-  const items = sortItems([...data.urunler]);
+  const q = ($('#search').value || '').trim().toLocaleLowerCase('tr');
+  const items = sortItems(data.urunler.filter(u => !q || u.ad.toLocaleLowerCase('tr').includes(q)));
   if ($('#events').open) renderEvents();
-  $('#grid').innerHTML = items.length ? items.map(card).join('')
+  $('#grid').innerHTML = items.length ? items.map(card).join('') : q ? '<div class="empty">Aramaya uyan ürün yok.</div>' 
+    : data.urunler.length ? '' 
     : '<div class="empty">Henüz ürün yok. Sağ üstten <b>+ Ürün ekle</b>.</div>';
   const pre = $('#log'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
   pre.innerHTML = data.log.map(l => {
@@ -588,7 +610,7 @@ $('#pAdd').onclick = async () => {
   $('#pAdd').disabled = true;
   try {
     await api('/api/urun/ekle', {ad: $('#pName').value.trim() || picked.ad, linkler: [picked.link],
-                                 hedef_fiyat: $('#pTarget').value, fiyat_simdi: picked.fiyat});
+                                 hedef_fiyat: $('#pTarget').value, fiyat_simdi: picked.fiyat, resim: picked.resim});
     $('#add').close(); toast('Takibe alındı — ilk fiyatlar birkaç dakika içinde gelir'); refresh();
   } catch (e) { $('#qMsg').textContent = e.message; }
   $('#pAdd').disabled = false;
@@ -647,6 +669,16 @@ $('#bPin').addEventListener('click', () => {
 });
 
 $('#fChips').onclick = ev => { const b = ev.target.closest('[data-v]'); if (b) $('#frm').hedef_fiyat.value = b.dataset.v; };
+
+['#qStart', '#qEnd'].forEach(id => $(id).addEventListener('input', () => { $('#qStart')._dirty = true; }));
+$('#qSave').onclick = async () => {
+  try {
+    await api('/api/sessiz_saatler', {baslangic: $('#qStart').value, bitis: $('#qEnd').value});
+    $('#qStart')._dirty = false;
+    toast($('#qStart').value ? `Gece sessizliği: ${$('#qStart').value}–${$('#qEnd').value}` : 'Gece sessizliği kapatıldı');
+    refresh();
+  } catch (e) { toast('Hata: ' + e.message); }
+};
 
 // ---- sepetler
 let basketId = null;
@@ -764,6 +796,7 @@ $('#bmLink').onclick = ev => { ev.preventDefault(); toast('Tıklama değil: dü�
 })();
 
 try { $('#sort').value = localStorage.getItem('fp_sirala') || 'ekleme'; } catch (e) {}
+$('#search').addEventListener('input', () => render());
 $('#sort').addEventListener('change', () => { try { localStorage.setItem('fp_sirala', $('#sort').value); } catch (e) {} render(); });
 $('#events').addEventListener('toggle', () => { if ($('#events').open && data) renderEvents(); });
 

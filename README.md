@@ -63,6 +63,8 @@ Aynı linki ikinci kez eklemeye çalışırsan panel hangi ürünün zaten takip
 
 **Sessize alma:** Kartta "🔔 Bildirim açık" menüsünden ürünü 1 gün ya da 1 hafta sessize alabilirsin. Bu sürede o ürünün bildirimleri gönderilmez, sadece "Son olaylar"a 🔕 ile yazılır. Süre dolunca kendiliğinden açılır.
 
+**Arama ve resim:** Ürün listesinin üstündeki kutuya yazınca ürünler ada göre süzülür. Kartlarda ürün resmi görünür (Akakçe / Cimri sayfasından ya da kolay eklemede seçtiğin üründen alınır).
+
 **Sıralama:** Ürün listesinin üstündeki menüden eklenme sırası, hedefe en yakın, son 24 saatte en çok düşen ya da ada göre sıralayabilirsin. Seçim tarayıcıda hatırlanır.
 
 **Fiyat koruması:** Aldığın ürün 14 gün daha izlenir (`fiyat_koruma_gun`). En ucuz fiyat ödediğinin en az 250 TL altına inerse (`fiyat_koruma_min_tl`) 💸 bildirimi gelir; iade süresi içindeysen iade edip yeniden alabilir ya da satıcıdan fiyat farkı isteyebilirsin. Fiyat daha da düşerse yeniden haber verir. Kalan süre ürün kartında görünür.
@@ -183,7 +185,9 @@ Konu adını kimseyle paylaşma; adı bilen herkes bildirimlerini görebilir.
 
 **Telegram:** @BotFather ile bot oluştur. Token'ı ve kendi chat id'ni `bildirim` altına yaz.
 
-`bildirim.pc_sessiz_saatler` aralığında (ör. 23:00–09:00) bilgisayar ses çıkarmaz. Telefon normal çalar.
+`bildirim.pc_sessiz_saatler` aralığında (ör. 23:00–09:00) bilgisayar ses çıkarmaz.
+
+**Telefonda gece sessizliği:** Varsayılan olarak 23:00–08:00 arası acil olmayan bildirimler (📉 düşüş, 💳 kampanya, 🟢 stok, 🕘 özet) telefona sessiz gider. 🚨 hedef alarmı ve 💸 fiyat koruması yine sesli çalar. Saatleri panelin altındaki 🌙 satırından değiştirebilir, iki kutuyu boşaltıp kapatabilirsin (`bildirim.tel_sessiz_saatler`).
 
 ## Ne zaman bildirim gelir?
 

@@ -343,6 +343,9 @@ def scrape_cimri(cfg, p, state=None):
         except Exception as e:
             log(f"Cimri [{p['id']}] {color} HATA: {e}")
             continue
+        if state is not None:
+            m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
+            remember_image(state, p, m.group(1) if m else None)
         if want_hist:
             tmp = state.setdefault("_cimri_gecmis", {}).setdefault(p["id"], {})
             for d, v in cimri_history(html).items():
@@ -426,6 +429,11 @@ def akakce_rows(soup):
     return rows
 
 
+def remember_image(state, p, url):
+    if url and url.startswith("http") and not p.get("resim"):
+        state.setdefault("_resim", {}).setdefault(p["id"], url)
+
+
 def scrape_akakce(cfg, state, prods):
     """Akakçe hız sınırı (HTTP 429) koyduğu için en fazla `akakce_min_dk` dakikada bir taranır;
     arada son başarılı sonuçlar (en fazla 60 dk eski) kullanılır. 429 gelirse tarama durur, bekleme başlar.
@@ -466,6 +474,7 @@ def scrape_akakce(cfg, state, prods):
             continue
         host_ok(state, "akakce.com")
         fetch_ok(state, url)
+        remember_image(state, p, _page_image(soup))
         start = len(offers)
         for r in akakce_rows(soup):
             offers.append({"kaynak": "Akakçe", "urun": p["id"], "renk": color, "link": url, **r})
@@ -544,8 +553,11 @@ def notify(cfg, title, body, url=None, oncelik=5):
             log(f"Windows bildirimi HATA: {e}")
     if b.get("ntfy_konu"):
         try:
+            pr = oncelik
+            if oncelik < 5 and phone_quiet_now(b):   # gece: acil olmayanlar telefonu çaldırmasın
+                pr = min(oncelik, 2)
             payload = {"topic": b["ntfy_konu"], "title": title, "message": body,
-                       "priority": oncelik, "tags": ["moneybag"]}
+                       "priority": pr, "tags": ["moneybag"]}
             if url:
                 payload["click"] = url
                 payload["actions"] = [{"action": "view", "label": "Siteye git", "url": url}]
@@ -569,10 +581,23 @@ def _xml(s):
              .replace('"', "&quot;").replace("'", "&apos;"))
 
 
+TEL_SESSIZ_VARSAYILAN = {"baslangic": "23:00", "bitis": "08:00"}
+
+
+def phone_quiet_now(b, now=None):
+    """bildirim.tel_sessiz_saatler aralığında acil olmayan bildirimler telefona sessiz gider
+    (varsayılan 23:00-08:00; kapatmak için baslangic boş)."""
+    return _in_hours(b.get("tel_sessiz_saatler", TEL_SESSIZ_VARSAYILAN), now)
+
+
 def pc_quiet_now(b, now=None):
     """bildirim.pc_sessiz_saatler = {"baslangic": "23:00", "bitis": "09:00"} aralığında PC sessiz.
     Telefon (ntfy) bundan etkilenmez."""
-    q = b.get("pc_sessiz_saatler") or {}
+    return _in_hours(b.get("pc_sessiz_saatler"), now)
+
+
+def _in_hours(q, now=None):
+    q = q or {}
     if not q.get("baslangic") or not q.get("bitis"):
         return False
     now = now or datetime.now()
@@ -2313,6 +2338,8 @@ def add_product(cfg_raw, d):
          "linkler": links, "sadece_distributor": bool(d.get("sadece_distributor"))}
     if (d.get("kisa_ad") or "").strip():
         p["kisa_ad"] = d["kisa_ad"].strip()
+    if str(d.get("resim") or "").startswith("http"):
+        p["resim"] = d["resim"]
     now_price = _num_or_0(d.get("fiyat_simdi"))
     if now_price:   # kolay ekleme: aksesuar/hatalı ilanları elemek için makul fiyat aralığı
         d.setdefault("min_fiyat", round(now_price * 0.5))
@@ -2420,6 +2447,19 @@ def ignore_seller(cfg_raw, pid, seller):
             save_json(CONFIG, cfg)
             return p
     raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def set_quiet_hours(cfg_raw, start, end):
+    """Telefon sessiz saatlerini ayarlar; ikisi de boşsa kapatır. Biçim SS:DD."""
+    cfg, _ = to_new_config(cfg_raw)
+    start, end = (start or "").strip(), (end or "").strip()
+    for x in (start, end):
+        if x and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", x):
+            raise ValueError(f"Saat SS:DD biçiminde olmalı (ör. 23:00): {x}")
+    if bool(start) != bool(end):
+        raise ValueError("Başlangıç ve bitiş saatinin ikisini de yaz (kapatmak için ikisini de boş bırak).")
+    cfg.setdefault("bildirim", {})["tel_sessiz_saatler"] = {"baslangic": start, "bitis": end}
+    save_json(CONFIG, cfg)
 
 
 def mute_product(cfg_raw, pid, hours):

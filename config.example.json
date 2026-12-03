@@ -154,6 +154,11 @@
     "ntfy_konu": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "tel_sessiz_saatler": {
+      "baslangic": "23:00",
+      "bitis": "08:00"
+    },
+    "_tel_sessiz_saatler_aciklama": "Bu saatlerde acil olmayan bildirimler (düşüş, kampanya, stok) telefona sessiz gider; hedef alarmı ve fiyat koruması yine çalar. Kapatmak için baslangic'i boş bırak.",
     "pc_sessiz_saatler": {
       "baslangic": "23:00",
       "bitis": "09:00"
