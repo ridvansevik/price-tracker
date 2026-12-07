@@ -237,3 +237,7 @@ Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` daki
 | `panel_erisim.json` | Telefondan erişim ayarı, PIN ve giriş oturumları; git'e gitmez |
 
 Takip çalışırken Windows uykuya geçmez; ekran kapanabilir. `baslat.bat`, program çökerse 30 saniye sonra yeniden başlatır.
+
+## Lisans
+
+MIT, ayrıntılar [LICENSE](LICENSE) dosyasında.
