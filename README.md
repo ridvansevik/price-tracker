@@ -1,5 +1,20 @@
 # Fiyat Takibi
 
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Lisans: MIT](https://img.shields.io/badge/lisans-MIT-green)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+![Bildirim](https://img.shields.io/badge/bildirim-ntfy-317f6f)
+
+![Panel ekran görüntüsü](docs/panel.png)
+
+**Öne çıkanlar**
+- 🎯 Hedef fiyata inince telefona (ntfy) ve bilgisayara anında bildirim
+- 💳 Kart kampanyaları, kupon ve kargo dahil **ödeyeceğin** fiyatı hesaplar
+- 🛡️ Düşük puanlı satıcıları ve şüpheli ilanları ayıklar
+- 📈 Fiyat geçmişi grafiği, kampanya takvimi ve "beklemeye değer mi" tavsiyesi
+- 💸 Satın aldıktan sonra 14 gün fiyat koruması takibi
+- 📱 Telefondan PIN ile erişilen panel, tek tıkla ürün ekleme
+
 Türkiye'deki mağaza ve fiyat karşılaştırma sitelerinde istediğin ürünlerin fiyatını izler.
 Hedef fiyatın altına inince telefona ve bilgisayara bildirim gönderir.
 Aynı anda birden fazla ürünü, her birini ayrı hedef fiyatla izler; örneğin telefon, kılıf ve ekran camı.
