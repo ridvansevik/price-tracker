@@ -76,6 +76,14 @@ Kayıtlar sayfanın altında.
 
 **Son silinenler:** Silinen ürün hemen kaybolmaz; son 10 silinen "Son silinenler" bölümünde durur ve "Geri yükle" ile ayarlarıyla birlikte geri gelir.
 
+**Özet şeridi:** Kartların üstünde kaç ürünün takipte olduğu, kaçının hedefin altında ya da hedefe %5'ten yakın olduğu, kaçının en düşük fiyatında durduğu ve hedeflere toplam ne kadar kaldığı görünür.
+
+**Ürün notu:** "Düzenle" penceresindeki Not alanına kendine hatırlatma yazabilirsin (ör. "2 adetli paket olsun"). Not kartta görünür.
+
+**Fiyat geçmişini indir:** Karttaki küçük grafiğe tıklayınca açılan pencerede **⬇️ CSV** düğmesi o ürünün tüm fiyat geçmişini indirir. Dosya Excel'de Türkçe ayarlarla doğrudan açılır.
+
+**Listeyi paylaş / içe aktar:** Sayfanın altındaki **📤 Listeyi paylaş** takip ettiğin ürünleri, linklerini ve hedeflerini bir `.json` dosyası olarak indirir. Alış kayıtların, bildirim ayarların ve fiyat geçmişin bu dosyaya girmez. Arkadaşın kendi panelinde **📥 Liste içe aktar** ile bu dosyayı seçince ürünler onun takibine eklenir; zaten takip ettiği ürünler atlanır.
+
 **Hedef önerisi:** **Düzenle** penceresinde hedef fiyatın altında tek tıkla seçilebilen öneriler çıkar: son 30 / 90 günün en düşüğü, son kampanyadaki en düşük ve %5 düşük. Öneriler günlük ortanca fiyatlardan hesaplanır.
 
 **Yedek:** Sayfanın altındaki **⬇️ Yedek indir** ile `config.json`, `state.json`, fiyat geçmişi ve bildirim geçmişi tek bir zip olarak iner. Telefondan erişim PIN'i yedeğe girmez. Geri yüklemek için zip'teki dosyaları program klasörüne kopyala. Yedek sadece bu bilgisayardan indirilebilir.

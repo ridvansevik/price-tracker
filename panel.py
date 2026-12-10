@@ -23,7 +23,7 @@ import zlib
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import tracker as t
 
@@ -323,6 +323,7 @@ def durum():
             srcs[k] = srcs.get(k, 0) + 1
         items.append({
             "id": p["id"], "ad": p["ad"], "kisa_ad": p.get("kisa_ad", ""), "aktif": p.get("aktif", True),
+            "not": p.get("not", ""),
             "hedef_fiyat": p.get("hedef_fiyat") or 0, "erken_uyari_fiyat": p.get("erken_uyari_fiyat") or 0,
             "min_fiyat": p.get("min_fiyat") or 0, "max_fiyat": p.get("max_fiyat") or 0,
             "zorunlu_kelimeler": p.get("zorunlu_kelimeler") or [], "haric_kelimeler": p.get("haric_kelimeler") or [],
@@ -422,6 +423,14 @@ class Handler(BaseHTTPRequestHandler):
             if kim != "yerel":
                 return self._send(403, {"hata": "Yedek sadece bu bilgisayardan indirilebilir."})
             return self._yedek()
+        if path == "/api/gecmis.csv":
+            return self._gecmis_csv(parse_qs(urlparse(self.path).query).get("id", [""])[0])
+        if path == "/api/liste.json":
+            ids = [x for x in parse_qs(urlparse(self.path).query).get("id", [""])[0].split(",") if x]
+            body = json.dumps(t.export_products(t.load_json(t.CONFIG, {}), ids or None),
+                              ensure_ascii=False, indent=2).encode("utf-8")
+            return self._indir(body, "application/json; charset=utf-8",
+                               time.strftime("fiyat-takibi-liste-%Y%m%d.json"))
         if path == "/api/durum":
             d = durum()
             d["uzak"] = kim == "ag"
@@ -429,6 +438,25 @@ class Handler(BaseHTTPRequestHandler):
                 d["telefon"] = telefon_bilgisi()
             return self._send(200, d)
         self._send(404, {"hata": "yok"})
+
+    def _indir(self, data, ctype, name):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _gecmis_csv(self, pid):
+        """Bir ürünün fiyat geçmişi: tarih;fiyat (Excel Türkçe ayarlarıyla açılsın diye ; ve virgüllü sayı)."""
+        prods = [p for p in t.products(t.load_json(t.CONFIG, {})) if p["id"] == pid]
+        if not prods:
+            return self._send(404, {"hata": "ürün yok"})
+        pts = sorted(t.load_history(prods).get(pid) or [])
+        rows = ["tarih;fiyat_tl"] + [f"{d:%Y-%m-%d %H:%M};{v:.2f}".replace(".", ",") for d, v in pts]
+        data = ("\ufeff" + "\r\n".join(rows) + "\r\n").encode("utf-8")
+        return self._indir(data, "text/csv; charset=utf-8", f"{pid}-fiyat-gecmisi.csv")
 
     def _yedek(self):
         """Ayarlar + durum + fiyat geçmişi + bildirimler tek zip (PIN / oturum dosyası hariç)."""
@@ -516,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
                 t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
             elif path == "/api/sessiz_saatler":
                 t.set_quiet_hours(cfg, d.get("baslangic"), d.get("bitis"))
+            elif path == "/api/urun/ice_aktar":
+                sonuc = t.import_products(cfg, d.get("veri"))
+                TAKIP.simdi()
+                return self._send(200, {"tamam": True, **sonuc})
             elif path == "/api/urun/geri_yukle":
                 t.restore_product(cfg, d.get("id", ""))
                 TAKIP.simdi()

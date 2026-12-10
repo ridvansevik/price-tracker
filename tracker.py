@@ -2371,6 +2371,8 @@ def add_product(cfg_raw, d):
         p["kisa_ad"] = d["kisa_ad"].strip()
     if str(d.get("resim") or "").startswith("http"):
         p["resim"] = d["resim"]
+    if str(d.get("not") or "").strip():
+        p["not"] = str(d["not"]).strip()[:300]
     now_price = _num_or_0(d.get("fiyat_simdi"))
     if now_price:   # kolay ekleme: aksesuar/hatalı ilanları elemek için makul fiyat aralığı
         d.setdefault("min_fiyat", round(now_price * 0.5))
@@ -2418,6 +2420,8 @@ def update_product(cfg_raw, pid, d):
                 p[k] = _num_or_0(v)
             elif k in ("ad", "kisa_ad"):
                 p[k] = str(v).strip()
+            elif k == "not":
+                p[k] = str(v or "").strip()[:300]
         save_json(CONFIG, cfg)
         return p
     raise ValueError(f"'{pid}' bulunamadı.")
@@ -2522,6 +2526,51 @@ def unmark_bought(cfg_raw, pid):
             save_json(CONFIG, cfg)
             return p
     raise ValueError(f"'{pid}' bulunamadı.")
+
+
+PAYLASIM_ALANLARI = ("ad", "kisa_ad", "hedef_fiyat", "erken_uyari_fiyat", "min_fiyat", "max_fiyat",
+                     "zorunlu_kelimeler", "haric_kelimeler", "renkler", "renk_esleme", "sadece_distributor",
+                     "yasakli_saticilar", "linkler", "not")
+
+
+def export_products(cfg_raw, ids=None):
+    """Paylaşılabilir ürün listesi: sadece ürün tanımları (alış kaydı, sessize alma, durum yok)."""
+    cfg, _ = to_new_config(cfg_raw)
+    out = []
+    for p in cfg["urunler"]:
+        if p.get("alindi") or (ids and p.get("id") not in ids):
+            continue
+        out.append({k: p[k] for k in PAYLASIM_ALANLARI if p.get(k) not in (None, "", [], {})})
+    return {"fiyat_takibi_listesi": 1, "urunler": out}
+
+
+def import_products(cfg_raw, data):
+    """export_products çıktısını ekler. Zaten takipte olan (aynı link) ürünler atlanır.
+    Dönüş: {"eklenen": [ad], "atlanan": [{"ad", "neden"}]}"""
+    items = data.get("urunler") if isinstance(data, dict) else data
+    if not isinstance(items, list) or not items:
+        raise ValueError("Dosyada ürün listesi yok. Panelden 'Listeyi paylaş' ile indirilen .json dosyasını seç.")
+    added, skipped = [], []
+    for it in items[:100]:
+        if not isinstance(it, dict):
+            continue
+        d = {k: it[k] for k in PAYLASIM_ALANLARI if k in it}
+        try:
+            cfg_raw = load_json(CONFIG, {})
+            p = add_product(cfg_raw, dict(d))
+            extra = {k: d[k] for k in ("renkler", "renk_esleme") if isinstance(d.get(k), (list, dict)) and d[k]}
+            if extra or "yasakli_saticilar" in d:
+                cfg, _ = to_new_config(load_json(CONFIG, {}))
+                for q in cfg["urunler"]:
+                    if q["id"] == p["id"]:
+                        q.update(extra)
+                        if d.get("yasakli_saticilar"):
+                            q["yasakli_saticilar"] = _words(d["yasakli_saticilar"])
+                save_json(CONFIG, cfg)
+            added.append(p["ad"])
+        except ValueError as e:
+            skipped.append({"ad": str(it.get("ad") or "?"), "neden": str(e)})
+    return {"eklenen": added, "atlanan": skipped}
 
 
 def delete_product(cfg_raw, pid):

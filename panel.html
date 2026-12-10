@@ -156,6 +156,10 @@ details.adv summary{cursor:pointer;font-weight:600;font-size:13px}
 select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
 .actions select{font-size:13px;padding:6px}
 .muted{font-size:12px;color:var(--warn)}
+.note{font-size:13px;padding:6px 10px;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.summary{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.summary span{font-size:13px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+.summary b{font-variant-numeric:tabular-nums}
 .events{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:0 14px 14px}
 .events h3{font-size:13px;margin:4px 0 6px;color:var(--muted);font-weight:600}
 .events ul{list-style:none;margin:0;padding:0;font-size:13px;max-height:340px;overflow:auto}
@@ -192,6 +196,7 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="bhead" id="bHead" hidden><h2>🛒 Sepetler</h2><span class="meta">Toplamı hedefin altına inince tek bildirim gelir</span><span class="sp"></span>
     <button id="bBasket">+ Sepet oluştur</button></div>
   <div id="baskets" class="baskets"></div>
+  <div class="summary" id="summary"></div>
   <div class="tools"><input id="search" type="search" placeholder="Ürün ara…" aria-label="Ürün ara">
     <label for="sort" class="meta">Sırala</label>
     <select id="sort">
@@ -216,6 +221,9 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="settings" id="localSettings">
     <label class="check"><input type="checkbox" id="auto"> Bilgisayar açılınca takibi otomatik başlat <span class="meta">(panel arka planda açılır)</span></label>
     <span class="sp"></span>
+    <a href="/api/liste.json" download><button type="button" tabindex="-1" title="Ürünler ve hedefleri (alış kayıtları ve kişisel ayarlar hariç). Arkadaşın 'Liste içe aktar' ile ekleyebilir.">📤 Listeyi paylaş</button></a>
+    <button type="button" id="bImport" title="Paylaşılan .json listesindeki ürünleri ekler; zaten takip edilenler atlanır">📥 Liste içe aktar</button>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
     <a href="/api/yedek" download><button type="button" tabindex="-1" title="Ayarlar, fiyat geçmişi ve bildirimler tek zip dosyası">⬇️ Yedek indir</button></a>
     <button id="bQuit" class="danger">Paneli ve takibi kapat</button>
   </div>
@@ -273,6 +281,8 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
     <label>Kısa ad <span>Özet satırında görünür</span><input type="text" name="kisa_ad" placeholder="ör. Cam"></label>
     <label class="check" style="align-self:end"><input type="checkbox" name="sadece_distributor"> Sadece distribütör / Türkiye garantili</label>
   </div>
+  <label>Not <span>Kendine hatırlatma, kartta görünür (ör. "kırmızı olmasın", "doğum günü hediyesi")</span>
+    <textarea name="not" rows="2" maxlength="300"></textarea></label>
   <label class="check"><input type="checkbox" name="rekor_dusus_bildirimi"> 📉 Fiyat görülen en düşüğün altına her indiğinde haber ver</label>
   <div class="row">
     <label>En az yüzde kaç düşerse <span>0 = her düşüşte</span><input type="number" name="min_dusus_yuzde" min="0" step="0.5"></label>
@@ -315,7 +325,8 @@ select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8
   <div class="fbtn"><button type="button" id="bCancel">Vazgeç</button><button type="button" class="primary" id="bSave">Kaydet</button></div>
 </div></dialog>
 <dialog id="chartDlg"><div class="addbox">
-  <div class="top"><h2 id="cTitle" style="flex:1"></h2><button type="button" id="cClose">Kapat</button></div>
+  <div class="top"><h2 id="cTitle" style="flex:1"></h2><a id="cCsv" download><button type="button" tabindex="-1" title="Tarih ve fiyat, Excel'de açılır">⬇️ CSV</button></a>
+    <button type="button" id="cClose">Kapat</button></div>
   <div class="chips" id="cRange">
     <button type="button" data-d="1">24 saat</button><button type="button" data-d="7">7 gün</button>
     <button type="button" data-d="30">30 gün</button><button type="button" data-d="0">Tümü</button>
@@ -420,6 +431,7 @@ function card(u) {
     <div class="kv"><span>Hedef <b>${u.hedef_fiyat ? TL(u.hedef_fiyat) : '—'}</b></span>
       <span>Erken uyarı <b>${u.erken_uyari_fiyat ? TL(u.erken_uyari_fiyat) : '—'}</b></span>
       <span>En düşük <b>${TL(u.en_dusuk)}</b>${u.en_dusuk_zaman ? ' (' + esc(u.en_dusuk_zaman.slice(5)) + ')' : ''}</span></div>
+    ${u.not ? `<div class="note">📝 ${esc(u.not)}</div>` : ''}
     ${u.analiz && u.analiz.sahte ? `<div class="warn">⚠️ ${esc(u.analiz.sahte)}</div>` : ''}
     ${u.analiz && u.analiz.yorum ? `<div class="verdict v-${esc(u.analiz.seviye)}">${{iyi: '👍', kotu: '✋', normal: '•', yok: '⏳'}[u.analiz.seviye] || ''} ${esc(u.analiz.yorum)}</div>` : ''}
     ${u.bekle ? `<div class="verdict v-${esc(u.bekle.tavsiye)}">📅 ${esc(u.bekle.metin)}</div>` : ''}
@@ -505,6 +517,21 @@ function renderTrash() {
       <button data-restore="${esc(x.id)}">Geri yükle</button></li>`).join('');
 }
 
+function renderSummary() {
+  const live = data.urunler.filter(u => !u.alindi && u.aktif);
+  const priced = live.filter(u => u.son != null);
+  const hit = priced.filter(u => u.hedef_fiyat && u.son < u.hedef_fiyat).length;
+  const near = priced.filter(u => u.hedef_fiyat && u.son >= u.hedef_fiyat && u.son <= u.hedef_fiyat * 1.05).length;
+  const lows = priced.filter(u => u.en_dusuk != null && u.son <= u.en_dusuk).length;
+  const gap = priced.filter(u => u.hedef_fiyat && u.son > u.hedef_fiyat).reduce((a, u) => a + (u.son - u.hedef_fiyat), 0);
+  const parts = [`<span><b>${live.length}</b> ürün takipte</span>`];
+  if (hit) parts.push(`<span style="color:var(--good)">✓ <b>${hit}</b> hedefin altında</span>`);
+  if (near) parts.push(`<span style="color:var(--warn)"><b>${near}</b> hedefe %5'ten yakın</span>`);
+  if (lows) parts.push(`<span><b>${lows}</b> ürün en düşük fiyatında</span>`);
+  if (gap) parts.push(`<span title="Hedefin üstündeki ürünlerin hedefe toplam uzaklığı">Hedeflere toplam <b>${TL(gap)}</b></span>`);
+  $('#summary').innerHTML = live.length ? parts.join('') : '';
+}
+
 function render() {
   const s = data.takip, now = data.simdi;
   const pill = $('#pill');
@@ -539,6 +566,7 @@ function render() {
   const sepet = data.sepetler || [];
   $('#bHead').hidden = data.urunler.filter(u => !u.alindi).length < 2 && !sepet.length;
   $('#baskets').innerHTML = sepet.map(basketCard).join('');
+  renderSummary();
   const q = ($('#search').value || '').trim().toLocaleLowerCase('tr');
   const items = sortItems(data.urunler.filter(u => !q || u.ad.toLocaleLowerCase('tr').includes(q)));
   if ($('#events').open) renderEvents();
@@ -582,7 +610,7 @@ function openForm(u) {
     f.linkler.value = u.linkler.join('\n'); f.zorunlu_kelimeler.value = u.zorunlu_kelimeler.join(', ');
     f.haric_kelimeler.value = u.haric_kelimeler.join(', '); f.min_fiyat.value = u.min_fiyat || '';
     f.yasakli_saticilar.value = (u.yasakli_saticilar || []).join(', ');
-    f.max_fiyat.value = u.max_fiyat || ''; f.kisa_ad.value = u.kisa_ad || ''; f.sadece_distributor.checked = u.sadece_distributor;
+    f.max_fiyat.value = u.max_fiyat || ''; f.kisa_ad.value = u.kisa_ad || ''; f.not.value = u.not || ''; f.sadece_distributor.checked = u.sadece_distributor;
     f.rekor_dusus_bildirimi.checked = u.rekor_dusus_bildirimi; f.min_dusus_yuzde.value = u.min_dusus_yuzde || '';
     f.min_dusus_tl.value = u.min_dusus_tl || '';
   }
@@ -592,7 +620,7 @@ function openForm(u) {
 $('#frm').addEventListener('submit', async ev => {
   ev.preventDefault();
   const f = ev.target, d = {};
-  for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'yasakli_saticilar', 'min_fiyat', 'max_fiyat', 'kisa_ad'])
+  for (const k of ['ad', 'hedef_fiyat', 'erken_uyari_fiyat', 'linkler', 'zorunlu_kelimeler', 'haric_kelimeler', 'yasakli_saticilar', 'min_fiyat', 'max_fiyat', 'kisa_ad', 'not'])
     d[k] = f[k].value;
   d.sadece_distributor = f.sadece_distributor.checked;
   if (editing) {
@@ -730,6 +758,19 @@ $('#qSave').onclick = async () => {
 
 $('#trash').onclick = ev => { const b = ev.target.closest('[data-restore]'); if (b) act('/api/urun/geri_yukle', {id: b.dataset.restore}, 'Ürün geri yüklendi'); };
 
+$('#bImport').onclick = () => $('#importFile').click();
+$('#importFile').onchange = async ev => {
+  const file = ev.target.files[0]; ev.target.value = '';
+  if (!file) return;
+  try {
+    const veri = JSON.parse(await file.text());
+    const r = await api('/api/urun/ice_aktar', {veri});
+    const msg = [`${r.eklenen.length} ürün eklendi`];
+    if (r.atlanan.length) msg.push(`${r.atlanan.length} atlandı (${r.atlanan.map(x => x.ad).join(', ')})`);
+    toast(msg.join(' · ')); refresh();
+  } catch (e) { toast('Hata: ' + (e instanceof SyntaxError ? 'Dosya okunamadı, .json listesi değil' : e.message)); }
+};
+
 // ---- sepetler
 let basketId = null;
 function basketSum() {
@@ -778,7 +819,7 @@ $('#baskets').addEventListener('click', ev => {
 
 // ---- büyük grafik
 let chartU = null, chartDays = 7;
-function openChart(u) { chartU = u; $('#cTitle').textContent = u.ad; drawChart(); $('#chartDlg').showModal(); }
+function openChart(u) { chartU = u; $('#cTitle').textContent = u.ad; $('#cCsv').href = '/api/gecmis.csv?id=' + encodeURIComponent(u.id); drawChart(); $('#chartDlg').showModal(); }
 $('#cClose').onclick = () => $('#chartDlg').close();
 $('#cRange').onclick = ev => { const b = ev.target.closest('[data-d]'); if (b) { chartDays = +b.dataset.d; drawChart(); } };
 function drawChart() {
