@@ -104,6 +104,8 @@ Aynı linki ikinci kez eklemeye çalışırsan panel hangi ürünün zaten takip
 
 **Satıcı puanı:** Trendyol ve Hepsiburada'daki satıcıların puanı okunur ve teklifin yanında ★ ile görünür. Puanı `min_satici_puani` (varsayılan 8,0 / 10) altındaki satıcılar alarmı tetiklemez ve en ucuz fiyata sayılmaz. Bu satıcılar daha ucuzsa kartta "daha ucuz ama riskli teklif" olarak, puanıyla birlikte listelenir. Trendyol'da aynı ürünü satan diğer satıcılar da teklif olarak eklenir. Kapatmak için ürüne ya da genel ayara `"satici_puani_kontrolu": false` yaz. `guvenilir_saticilar` listesindekiler puandan bağımsız kabul edilir.
 
+**Mağaza sayfası doğrulaması:** Mağazaların kendi sayfası okunurken yalnızca o sayfadaki ürünün fiyatı alınır; diğer renk ve hafızaların fiyatı karışmaz. MediaMarkt, Teknosa gibi sitelerde ürünü başka bir satıcı satıyorsa satıcının adı yazar (ör. "Teknosa/SATICI"). Düğmesinde "Stok Tükendi" yazan ürün sayılmaz ve aynı mağazanın fiyat sitelerindeki eski ilanı da atlanır.
+
 **Kargo dahil fiyat:** Kargo ücreti biliniyorsa (Akakçe, Trendyol, Hepsiburada) fiyata eklenir ve teklifte "+49,90 TL kargo dahil" yazar. Kargosu bedava olan teklifler "kargo bedava" etiketi alır. Kapatmak için `"kargo_dahil": false`.
 
 **Beklesem mi?** Her kartta 📅 ile bir öneri çıkar. Öneri, Türkiye'deki büyük indirim günlerine ve ürünün geçmiş kampanyalardaki fiyatına bakar. Örnek: "Sıradaki kampanya 10 gün sonra (12.12). Kampanya günlerinde fiyatlar genelde düşer; acil değilse bekle. Bu ürün geçen kampanyada (Efsane Cuma) %6 düşmüştü."

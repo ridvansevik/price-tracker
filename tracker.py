@@ -247,6 +247,12 @@ def norm_color(p, raw):
     return raw if 0 < len(raw) <= 30 else "-"
 
 
+def title_color(p, title):
+    """Renk ayrıca yazmıyorsa ilan adından bulur; yalnızca renk_esleme tablosundaki renkler, yoksa '-'."""
+    c = norm_color(p, title)
+    return c if c in (p.get("renk_esleme") or {}).values() else "-"
+
+
 def source_of(url):
     h = host_of(url)
     if h.endswith("epey.com"):
@@ -295,8 +301,9 @@ def scrape_epey(cfg, p):
             site = " ".join(words[:len(words) - common] if common < len(words) else words[:1]) or "?"
             color_el = a.select_one(".urun_adi .type")
             link = unquote(a.get("data-link") or "") or url
+            color = norm_color(p, color_el.get_text() if color_el else "")
             offers.append({
-                "kaynak": "Epey", "urun": p["id"], "renk": norm_color(p, color_el.get_text() if color_el else ""),
+                "kaynak": "Epey", "urun": p["id"], "renk": color if color != "-" else title_color(p, title),
                 "fiyat": price, "satici": site, "baslik": title, "link": link,
             })
             n += 1
@@ -924,31 +931,144 @@ def parse_installments(cfg, url, html, price):
     return notes, uniq
 
 
+def _price_num(v):
+    """'119999.00', 119949 ya da '105.999,00' -> float; okunamazsa None."""
+    t = str(v if v is not None else "").strip()
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    try:
+        return float(t) or None
+    except ValueError:
+        return None
+
+
+def _url_path(u):
+    return re.sub(r"^https?://[^/]+", "", str(u or "")).split("?")[0].split("#")[0].rstrip("/")
+
+
+# Bu alanların altındaki ürünler sayfanın kendi ürünü değildir (diğer renk/hafıza, benzer ürünler...)
+LD_BASKA_URUN = ("hasVariant", "isVariantOf", "isRelatedTo", "isSimilarTo", "isAccessoryOrSparePartFor", "itemListElement")
+
+
+def ld_product(url, html):
+    """Sayfanın KENDİ ürününü yapılandırılmış veriden bulur: {ad, fiyat, stok, satici}.
+    Sayfada başka renk ve hafızaların fiyatı da yazar; hangisi olduğu kesin değilse None döner, tahmin etmez."""
+    main, variants = [], []
+
+    def walk(n, other):
+        if isinstance(n, list):
+            for x in n:
+                walk(x, other)
+        elif isinstance(n, dict):
+            typ = n.get("@type")
+            typ = typ if isinstance(typ, list) else [typ]
+            if n.get("offers") and {"Product", "ProductGroup", "IndividualProduct", "ProductModel"} & set(map(str, typ)):
+                (variants if other else main).append(n)
+            for k, v in n.items():
+                if k != "offers":
+                    walk(v, other or k in LD_BASKA_URUN)
+
+    for block in re.findall(r'<script[^>]*ld\+json[^>]*>(.*?)</script>', html, re.S):
+        try:
+            walk(json.loads(block, strict=False), False)
+        except ValueError:
+            continue
+    c = re.search(r'<link[^>]*rel="canonical"[^>]*>', html)
+    c = c and re.search(r'href="([^"]+)"', c.group(0))
+    paths = {x for x in (_url_path(c.group(1)) if c else "", _url_path(url)) if x}
+
+    def offers_of(n):
+        o = n["offers"]
+        o = o if isinstance(o, list) else [o]
+        out = []
+        for x in o:
+            if isinstance(x, dict):
+                sub = x.get("offers")
+                out += [y for y in (sub if isinstance(sub, list) else [sub]) if isinstance(y, dict)] if sub else [x]
+        return out
+
+    def is_this(n):
+        return any(_url_path(u) in paths for u in [n.get("url")] + [o.get("url") for o in offers_of(n)] if u)
+
+    if len(main) > 1:
+        main = [n for n in main if is_this(n)][:1]
+    pick = main or [n for n in variants if is_this(n)][:1]
+    if not pick:
+        return None
+    rows = []
+    for o in offers_of(pick[0]):
+        spec = o.get("priceSpecification")
+        spec = spec[0] if isinstance(spec, list) and spec else spec
+        price = _price_num(o.get("price")) or _price_num(_val(spec, "price"))
+        if not price and o.get("lowPrice") == o.get("highPrice"):
+            price = _price_num(o.get("lowPrice"))
+        if price:
+            av = str(o.get("availability") or "").rsplit("/", 1)[-1]
+            rows.append({"ad": str(pick[0].get("name") or ""), "fiyat": price, "stok": not av or av in IN_STOCK,
+                         "satici": _val(o, "seller", "name")})
+    # stoktaki en ucuz teklif; hiçbiri stokta değilse en ucuzu
+    return min(rows, key=lambda x: (not x["stok"], x["fiyat"])) if rows else None
+
+
+def sold_out_button(html):
+    """Satın alma düğmesinin yerinde devre dışı 'Stok Tükendi' yazıyorsa True.
+    Bazı mağazalar (ör. Troy) ürün tükense de yapılandırılmış veride 'stokta' yazar."""
+    if re.search(r"Ürün satıştan kaldırılmıştır", html):
+        return True
+    if not re.search(r"T[üÜ]kendi|T[üÜ]KEND[İI]|Stokta Yok", html):
+        return False
+    for b in BeautifulSoup(html, "html.parser").find_all("button"):
+        if not (b.has_attr("disabled") and re.search(r"t[üÜ]kendi|stokta yok", b.get_text(" ", strip=True), re.I)):
+            continue
+        if not any("display:none" in (x.get("style") or "").replace(" ", "") or x.has_attr("hidden")
+                   for x in [b, *b.parents] if x.attrs):
+            return True
+    return False
+
+
+def capacities(text):
+    """'iPhone 17 Pro 12 GB 256 GB' -> {'256gb'}; küçük değerler RAM sayılır."""
+    return {f"{n}{u.lower()}" for n, u in re.findall(r"(\d+)\s*(GB|TB)\b", text or "", re.I)
+            if u.lower() == "tb" or int(n) >= 64}
+
+
+def is_store_itself(host, seller):
+    """Sayfadaki satıcı mağazanın kendisi mi? (MediaMarkt, Teknosa gibi mağazalar başka satıcıların ürününü de listeler.)"""
+    store, s = squash(STORE_NAMES.get(host, "")), squash(seller or "")
+    return not store or not s or store in s or s in store
+
+
 def parse_store_page(cfg, url, html):
-    """{'liste','efektif','stok','notlar', 'satici'?} döner; fiyat bulunamazsa None."""
+    """{'liste','efektif','stok','notlar', 'satici'?, 'satici_adi'?, 'ad'?} döner; fiyat bulunamazsa None."""
     if "trendyol.com" in url:
         return parse_trendyol(cfg, html)
     if "amazon.com.tr" in url:
         m = re.search(r'class="a-price-whole">([\d.]+)', html)
         av = re.search(r'id="availability"[\s\S]{0,400}?<span[^>]*>\s*([^<]+)', html)
         if not m:
+            if "Satın Alma Seçeneklerini Gör" in html or (av and "mevcut değil" in av.group(1)):
+                return {"liste": None, "efektif": None, "stok": False, "notlar": []}
             return None
         price = float(m.group(1).replace(".", ""))
-        own = AMAZON_SELLER in html
+        who = re.search(r'id="sellerProfileTriggerId"[^>]*>\s*([^<]+)', html)
+        who = who.group(1).strip() if who else ""
+        own = squash(who) in ("turkiyemagaza", "amazoncomtr", "amazon") if who else AMAZON_SELLER in html
         stok = bool(av) and "stokta" in av.group(1).lower()
         eff, notes = parse_amazon_coupon(price, html)
         return {"liste": price, "efektif": eff, "stok": stok, "notlar": notes,
-                "satici": "Amazon" if own else "Amazon/diğer satıcı"}
-    m = re.search(r'"offers"\s*:\s*\{[^{}]*?"price"\s*:\s*"?([\d.]+)', html)
-    if not m:
+                "satici": "Amazon" if own else f"Amazon/{who or 'diğer satıcı'}",
+                **({} if own or not who else {"satici_adi": who})}
+    ld = ld_product(url, html)
+    if not ld:
         if re.search(r"Gelince Haber Ver|Stokta Yok|Tükendi|Satışta Değil", html):
             return {"liste": None, "efektif": None, "stok": False, "notlar": []}
         return None
-    chunk = html[m.start(): m.start() + 1200]
-    av = re.search(r'"availability"\s*:\s*"[^"]*?/(\w+)"', chunk)
-    price = float(m.group(1))
+    price = ld["fiyat"]
     eff, notes = (parse_mediamarkt(price, html) if "mediamarkt.com.tr" in url else (price, []))
-    return {"liste": price, "efektif": eff, "stok": av is None or av.group(1) in IN_STOCK, "notlar": notes}
+    r = {"liste": price, "efektif": eff, "stok": ld["stok"] and not sold_out_button(html), "notlar": notes, "ad": ld["ad"]}
+    if not is_store_itself(host_of(url), ld["satici"]):
+        r["satici_adi"] = ld["satici"].strip()
+    return r
 
 
 def host_paused(state, host):
@@ -995,7 +1115,9 @@ def direct_targets(p, state):
     return out
 
 
-def scrape_direct(cfg, p, state, oos):
+def scrape_direct(cfg, p, state, okunan):
+    """Mağaza sayfalarını doğrudan okur. okunan: sayfası okunan mağaza + renk; fiyat sitelerindeki
+    aynı mağazaya ait ilan artık geçersizdir (eski fiyat ya da tükenmiş ürün olabilir)."""
     offers = []
     if not cfg.get("magaza_kontrolu", True):
         return offers
@@ -1020,7 +1142,22 @@ def scrape_direct(cfg, p, state, oos):
         seller = meta["satici"]
         if meta.get("elle") and r.get("satici"):
             seller = r["satici"]
+        title = meta["baslik"]
+        want, got = capacities(title), capacities(r.get("ad"))
+        if want and got and not want & got:
+            log(f"Mağaza {seller}: link artık başka bir ürüne gidiyor ({r['ad'][:60]}), sayılmadı")
+            continue
+        renk = meta["renk"] if meta["renk"] != "-" else title_color(p, title)
+        if not meta.get("pazaryeri"):
+            okunan += [[squash(seller), renk], [squash(STORE_NAMES.get(host, seller)), renk]]
         name = seller + (f" ({meta['pazaryeri']})" if meta.get("pazaryeri") else "")
+        alt = r.get("satici_adi")
+        if alt and meta.get("pazaryeri") and squash(alt) != squash(seller):
+            name = f"{alt} ({meta['pazaryeri']})"      # ör. Trendyol'da öne çıkan satıcı değişmiş
+        elif alt and not meta.get("pazaryeri") and not meta.get("elle"):
+            name = f"{STORE_NAMES.get(host, seller)}/{alt}"   # mağazanın sitesinde başka bir satıcı satıyor
+        elif alt and "/" not in name and "(" not in name:
+            name = f"{name}/{alt}"
         sd = state.setdefault("_stok_durum", {})
         was = sd.get(url)
         sd[url] = bool(r["stok"])
@@ -1041,23 +1178,22 @@ def scrape_direct(cfg, p, state, oos):
                     if state.get("_taksit_ilk_bitti"):
                         g = pv_gain(cfg, r["efektif"], n)
                         notify(cfg, f"💳 Faizsiz taksit: {p['ad']} — {name} {n} ay",
-                               f"{d}\n{tl(r['efektif'])} · {meta['renk']}\nPeşin ödemeye göre faiz avantajı ≈ {tl(g)} "
+                               f"{d}\n{tl(r['efektif'])} · {renk}\nPeşin ödemeye göre faiz avantajı ≈ {tl(g)} "
                                f"(mevduat %{cfg.get('mevduat_aylik_faiz_yuzde', 3.0)}/ay varsayımı)", url, oncelik=4)
         if not r["stok"]:
-            log(f"Mağaza {name} {meta['renk']}: STOKTA YOK (diğer sitelerdeki eski ilanı da sayılmayacak)")
-            oos.append([squash(seller), meta["renk"]])
+            log(f"Mağaza {name} {renk}: STOKTA YOK (diğer sitelerdeki eski ilanı da sayılmayacak)")
             continue
         if r["notlar"]:
             log(f"Mağaza {name}: {tl(r['efektif'])} — " + "; ".join(r["notlar"]))
         if r.get("satici_adi") and r.get("puan") is not None:
             remember_rating(state, "Trendyol", r["satici_adi"], r["puan"])
-        offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"],
+        offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": renk,
                        "fiyat": r["efektif"], "liste_fiyat": r["liste"], "notlar": r["notlar"],
-                       "satici": name, "baslik": meta["baslik"], "link": url,
+                       "satici": name, "baslik": title, "link": url,
                        "satici_puani": r.get("puan"), "kargo": r.get("kargo")})
         for d in r.get("diger") or []:   # Trendyol'da aynı ürünü satan diğer satıcılar
             remember_rating(state, "Trendyol", d["satici"], d["puan"])
-            offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": meta["renk"], "fiyat": d["fiyat"],
+            offers.append({"kaynak": "Mağaza", "urun": p["id"], "renk": renk, "fiyat": d["fiyat"],
                            "liste_fiyat": d["fiyat"], "notlar": [], "satici": f"{d['satici']} (Trendyol)",
                            "baslik": p["ad"], "link": url.split("?", 1)[0], "satici_puani": d["puan"],
                            "kargo": d["kargo"]})
@@ -1329,8 +1465,8 @@ def check_product(cfg, state, p, akakce, counts):
     """Bir ürünün bütün kaynaklarını okur, filtreler. Döner: geçerli teklifler."""
     epey, cimri = scrape_epey(cfg, p), scrape_cimri(cfg, p, state)
     remember_store_links(cfg, p, state, filter_offers(cfg, p, epey))
-    oos = []
-    direct = scrape_direct(cfg, p, state, oos) + scrape_hepsiburada(cfg, p, state)
+    okunan = []
+    direct = scrape_direct(cfg, p, state, okunan) + scrape_hepsiburada(cfg, p, state)
     ak = [o for o in akakce if o.get("urun") == p["id"]]
     for src, lst, has in (("Epey", epey, links_of(p, "epey")), ("Cimri", cimri, links_of(p, "cimri")),
                           ("Akakçe", ak, links_of(p, "akakce"))):
@@ -1348,21 +1484,22 @@ def check_product(cfg, state, p, akakce, counts):
          "link": o["link"]} for o in cheaper_risky[:3]]
     if risky:
         log(f"[{p['id']}] {len(risky)} teklif düşük puanlı satıcıdan, alarmda sayılmadı")
-    if oos:   # mağazanın kendi sayfası "stokta yok" diyorsa, fiyat sitelerindeki eski ilanını at
-        def stale(o):
-            if o["kaynak"] == "Mağaza":
-                return False
-            name = squash(o.get("satici_gercek") or o["satici"])
-            return any(s[:6] and s[:6] in name and o["renk"] == c for s, c in oos)
-        dropped = [o for o in offers if stale(o)]
-        offers = [o for o in offers if not stale(o)]
-        if dropped:
-            log(f"Stokta olmayan mağazaların {len(dropped)} eski ilanı çıkarıldı")
     # Akakçe'deki kampanya notlarını (kart puanı vb.) aynı mağazanın diğer kaynaklardaki teklifine de ekle
     notes = {}
     for o in offers:
         if o["kaynak"] == "Akakçe" and o.get("notlar"):
             notes[(simple(o.get("satici_gercek") or o["satici"]).split(" ")[0], round(o["fiyat"]))] = o["notlar"]
+    if okunan:   # mağazanın kendi sayfası okunduysa fiyat sitelerindeki aynı ilanı at: eski fiyat ya da tükenmiş olabilir
+        def stale(o):
+            if o["kaynak"] == "Mağaza":
+                return False
+            name = squash(o.get("satici_gercek") or o["satici"])
+            renk = o["renk"] if o["renk"] != "-" else title_color(p, o["baslik"])
+            return any(m[:6] and m[:6] in name and renk == c for m, c in okunan)
+        dropped = [o for o in offers if stale(o)]
+        offers = [o for o in offers if not stale(o)]
+        if dropped:
+            log(f"Kendi sayfasından okunan mağazaların fiyat sitelerindeki {len(dropped)} ilanı sayılmadı")
     for o in offers:
         for k, ns in notes.items():
             name = squash(o.get("satici_gercek") or o["satici"])
