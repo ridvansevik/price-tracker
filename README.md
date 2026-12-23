@@ -45,18 +45,16 @@ Panel ve konsol aynı anda çalışmaz; ikinciyi açarsan "zaten çalışıyor" 
 
 ## Panel
 
-Panelde şunları yapabilirsin:
-- Ürün ekle, düzenle, sil, takibe aç/kapat.
-- Takibi başlat/durdur, "Şimdi kontrol et" ile beklemeden kontrol ettir.
-- Test bildirimi gönder.
+<img src="docs/panel-mobil.png" alt="Panelin telefondaki görünümü" width="260" align="right">
 
-Her ürün kartında gördüklerin:
-- Son ve en düşük fiyat.
-- Hedefe kalan tutar.
-- Fiyat geçmişi grafiği.
-- En ucuz 3 teklif, linkleriyle.
+Üç bölüm var:
+- **Ürünler:** Hedefine en yakın ürün büyük kutuda durur, hedefe inince kutu sarıya döner. Yanında takibin durumu ve son fiyat değişimleri, altında öbür ürünler ve sepetler.
+- **Hareketler:** Gönderilen bildirimler, fiyat değişimleri, kaynakların durumu ve kayıtlar.
+- **Ayarlar:** Gece sessizliği, telefondan erişim, liste ve yedek, son silinenler, otomatik başlatma.
 
-Kayıtlar sayfanın altında.
+Bir ürünün adına dokununca ayrıntısı açılır: grafik, teklifler, fiyat yorumu, düzenleme, sessize alma, "Satın aldım" ve silme oradadır. Panel telefonda da rahat kullanılır, açık/koyu renkte sistem ayarına uyar.
+
+Önceki panel duruyor: `http://127.0.0.1:8765/eski` (Ayarlar'ın altındaki "Eski panel" bağlantısı). Aşağıdaki açıklamalarda "kart" ve "sayfanın altı" eski paneldeki yerleri anlatır; aynı özellikler yeni panelde ürün ayrıntısında, Hareketler'de ya da Ayarlar'dadır.
 
 **Fiyat yorumu:** Her kartta fiyatın iyi olup olmadığı yazar, ör. "Son 12 günün en düşük fiyatı" ya da "ortalamanın %5 üstünde — acele etme". Yorum, son 30 günün günlük ortanca fiyatlarına göre yapılır; tek seferlik hatalı ilanlar yorumu bozmaz.
 
@@ -252,6 +250,10 @@ Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` daki
 | Dosya | İçerik |
 |---|---|
 | `tracker.py` | Program |
+| `panel.py` | Panelin sunucusu |
+| `panel_web/` | Derlenmiş panel; `web/` klasöründen üretilir |
+| `web/` | Panelin kaynak kodu |
+| `panel.html` | Eski panel (`/eski`) |
 | `config.example.json` | Örnek ayarlar |
 | `config.json` | Senin ayarların; git'e gitmez |
 | `state.json` | Görülen en düşük fiyatlar, öğrenilen mağaza linkleri; silinirse sıfırlanır |
@@ -260,6 +262,19 @@ Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` daki
 | `panel_erisim.json` | Telefondan erişim ayarı, PIN ve giriş oturumları; git'e gitmez |
 
 Takip çalışırken Windows uykuya geçmez; ekran kapanabilir. `baslat.bat`, program çökerse 30 saniye sonra yeniden başlatır.
+
+## Arayüzü geliştirmek
+
+Paneli kullanmak için Node.js gerekmez; derlenmiş hali `panel_web/` klasöründe hazır gelir. Arayüzü değiştirmek istersen kaynağı `web/` klasöründedir (Next.js, Tailwind CSS, Motion):
+
+```
+cd web
+npm install
+npm run dev      # geliştirme; veriyi çalışan panelden alır
+npm run build    # derler ve panel_web/ klasörünü yeniler
+```
+
+Örnek veriyle, yerel panelde ölçülen Lighthouse performans skoru: mobil 91-94, masaüstü 100. Erişilebilirlik, en iyi uygulamalar ve SEO 100.
 
 ## Lisans
 

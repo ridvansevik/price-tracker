@@ -17,3 +17,10 @@ venv/
 tracker.lock
 panel_erisim.json
 bildirimler.jsonl
+
+# Panel arayüzü (web/): kurulum ve derleme artıkları
+web/node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo

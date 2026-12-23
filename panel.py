@@ -9,6 +9,7 @@ Varsayılan olarak sadece bu bilgisayardan erişilebilir (127.0.0.1). Paneldeki 
 açılırsa ev ağındaki cihazlar PIN ile girebilir. Konsolsuz çalıştırmak için panel.bat (pythonw).
 """
 import argparse
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -20,14 +21,19 @@ import threading
 import time
 import webbrowser
 import zlib
+from html import escape
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import tracker as t
 
-HTML = Path(__file__).resolve().parent / "panel.html"
+HTML = Path(__file__).resolve().parent / "panel.html"      # eski panel: /eski (ve yeni panel yoksa /)
+WEB = Path(__file__).resolve().parent / "panel_web"        # yeni panel: web/ klasöründen derlenir
+WEB_TURLERI = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+               ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+               ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
 COOKIE = "fp_oturum"
 OTURUM_GUN = 90
 
@@ -229,7 +235,7 @@ def ozel_ip(ip):
 
 
 def _png(size):
-    """Ana ekran ikonu: mavi zemin üzerinde aşağı inen fiyat çizgisi (PIL gerektirmeden)."""
+    """Ana ekran ikonu: petrol yeşili zemin üzerinde aşağı inen fiyat çizgisi (PIL gerektirmeden)."""
     pts = [(0.18, 0.36), (0.38, 0.52), (0.52, 0.44), (0.80, 0.70)]
     pts = [(x * size, y * size) for x, y in pts]
     w = size * 0.075
@@ -245,7 +251,7 @@ def _png(size):
     for y in range(size):
         row = bytearray([0])
         for x in range(size):
-            r, g, b = 37, 99, 235
+            r, g, b = 15, 63, 55
             d = min(seg_d(x + .5, y + .5, pts[i], pts[i + 1]) for i in range(len(pts) - 1))
             a = max(0.0, min(1.0, w / 2 - d + 0.5))
             dt = ((x + .5 - tip[0]) ** 2 + (y + .5 - tip[1]) ** 2) ** 0.5
@@ -273,7 +279,7 @@ def ikon(size):
 
 MANIFEST = {
     "name": "Fiyat Takibi", "short_name": "Fiyatlar", "start_url": "/", "scope": "/",
-    "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#2563eb",
+    "display": "standalone", "background_color": "#e9efed", "theme_color": "#0f3f37",
     "icons": [{"src": "/ikon-192.png", "sizes": "192x192", "type": "image/png"},
               {"src": "/ikon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}],
 }
@@ -281,14 +287,14 @@ MANIFEST = {
 GIRIS_HTML = """<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Fiyat Takibi</title>
 <link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/ikon-180.png">
-<meta name="theme-color" content="#2563eb"><meta name="apple-mobile-web-app-capable" content="yes">
-<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#111;margin:0;
+<meta name="theme-color" content="#0f3f37"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#e9efed;color:#0e2a26;margin:0;
 display:flex;min-height:100vh;align-items:center;justify-content:center}
-@media(prefers-color-scheme:dark){body{background:#111418;color:#e8e8e8}input{background:#1c2026;color:#e8e8e8;border-color:#333}}
-form{width:min(320px,90vw);text-align:center}h1{font-size:20px}p{color:#777;font-size:14px}
+form{width:min(320px,90vw);text-align:center}h1{font-size:20px}p{color:#526862;font-size:14px}
 input{font-size:28px;letter-spacing:8px;text-align:center;width:100%;box-sizing:border-box;padding:12px;
-border:1px solid #ccc;border-radius:10px}button{margin-top:12px;width:100%;padding:12px;font-size:16px;border:0;
-border-radius:10px;background:#2563eb;color:#fff}#e{color:#dc2626;min-height:20px}</style></head><body>
+border:1px solid #d3dedb;border-radius:14px}button{margin-top:12px;width:100%;padding:12px;font-size:16px;border:0;
+border-radius:99px;background:#0f4a40;color:#fff}#e{color:#dc2626;min-height:20px}
+@media(prefers-color-scheme:dark){body{background:#0a1311;color:#e5efec}p{color:#94aaa4}input{background:#1a2b27;color:#e5efec;border-color:#243732}}</style></head><body>
 <form id="f"><h1>Fiyat Takibi</h1><p>Bilgisayardaki panelde yazan 6 haneli PIN'i gir.</p>
 <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="6" autofocus>
 <button>Giriş</button><p id="e"></p></form>
@@ -361,18 +367,55 @@ def durum():
             "eski_config": cfg.get("urunler") is None}
 
 
+def ilk_ekran(html):
+    """Büyük kutunun ürünü ve fiyatını sayfaya yazar; yavaş telefonda da fiyat hemen görünür.
+    Seçim kuralı web/components/Panel.tsx ile aynı: açık ürünlerden hedefine en yakın olan."""
+    v = {"durum": "", "ad": "\u00a0", "fiyat": "\u00a0", "satici": "\u00a0"}
+    try:
+        per = t.load_json(t.STATE, {}).get("_urun") or {}
+        en = None
+        for p in t.products(t.load_json(t.CONFIG, {})):
+            if p.get("alindi") or not p.get("aktif", True):
+                continue
+            st = per.get(p["id"]) or {}
+            son, hedef = st.get("son"), p.get("hedef_fiyat") or 0
+            uzak = 9 if son is None else (son - hedef) / hedef if hedef else 5
+            if en is None or uzak < en[0]:
+                en = (uzak, p["ad"], son, hedef, st.get("satici"))
+        if en:
+            _, ad, son, hedef, satici = en
+            v["ad"] = ad
+            if son is not None:
+                v["fiyat"] = (f"{son:,.0f}" if son >= 1000 else f"{son:,.2f}".rstrip("0").rstrip(".")
+                              ).translate(str.maketrans(",.", ".,"))
+                v["satici"] = f"{satici}, en ucuz teklif" if satici else "\u00a0"
+                v["durum"] = "hedefte" if hedef and son < hedef else ""
+    except Exception as e:   # ilk ekran süsü yüzünden panel açılmazlık etmesin
+        t.log(f"Panel: ilk ekran hazırlanamadı ({e})")
+    for k, x in v.items():
+        html = html.replace(f"[[{k}]]", escape(x))
+    return html
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FiyatPanel/1"
 
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store"):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        gz = (len(data) > 1400 and ctype.startswith(("text/", "application/json"))
+              and "gzip" in (self.headers.get("Accept-Encoding") or ""))
+        if gz:
+            data = gzip.compress(data, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(data)
 
@@ -411,14 +454,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/manifest.json":
             return self._send(200, json.dumps(MANIFEST).encode(), "application/manifest+json")
         if path in ("/ikon-180.png", "/ikon-192.png", "/ikon-512.png", "/favicon.ico"):
+            hazir = WEB / path[1:]   # çizmek yavaş (512 px saniyeler sürer), derlenmiş panelde hazır gelir
             size = 32 if path == "/favicon.ico" else int(path[6:9])
-            return self._send(200, ikon(size), "image/png")
+            return self._send(200, hazir.read_bytes() if hazir.is_file() else ikon(size), "image/png",
+                              "private, max-age=86400")
         if kim == "ag" and not self._oturum():
             if path == "/":
                 return self._send(200, GIRIS_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return self._send(401, {"hata": "giriş gerekli"})
-        if path == "/":
+        if path == "/eski" or (path == "/" and not (WEB / "index.html").exists()):
             return self._send(200, HTML.read_bytes(), "text/html; charset=utf-8")
+        if path == "/" or path.startswith("/_next/"):
+            return self._web(path)
         if path == "/api/yedek":
             if kim != "yerel":
                 return self._send(403, {"hata": "Yedek sadece bu bilgisayardan indirilebilir."})
@@ -438,6 +485,18 @@ class Handler(BaseHTTPRequestHandler):
                 d["telefon"] = telefon_bilgisi()
             return self._send(200, d)
         self._send(404, {"hata": "yok"})
+
+    def _web(self, path):
+        """panel_web içinden dosya sunar; klasör dışına çıkan yolları reddeder."""
+        f = (WEB / (unquote(path).lstrip("/") or "index.html")).resolve()
+        if not f.is_relative_to(WEB) or f.suffix not in WEB_TURLERI or not f.is_file():
+            return self._send(404, {"hata": "yok"})
+        if f.name == "index.html":
+            return self._send(200, ilk_ekran(f.read_text(encoding="utf-8")).encode("utf-8"), WEB_TURLERI[".html"])
+        # /_next/static dosyalarının adında içerik özeti var, değişince adı da değişir
+        sabit = path.startswith("/_next/static/")
+        return self._send(200, f.read_bytes(), WEB_TURLERI[f.suffix],
+                          "private, max-age=31536000, immutable" if sabit else "no-cache")
 
     def _indir(self, data, ctype, name):
         self.send_response(200)
