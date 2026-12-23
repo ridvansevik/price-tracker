@@ -1050,7 +1050,7 @@ def parse_store_page(cfg, url, html):
                 return {"liste": None, "efektif": None, "stok": False, "notlar": []}
             return None
         price = float(m.group(1).replace(".", ""))
-        who = re.search(r'id="sellerProfileTriggerId"[^>]*>\s*([^<]+)', html)
+        who = re.search(r"""id=["']sellerProfileTriggerId["'][^>]*>\s*([^<]+)""", html)
         who = who.group(1).strip() if who else ""
         own = squash(who) in ("turkiyemagaza", "amazoncomtr", "amazon") if who else AMAZON_SELLER in html
         stok = bool(av) and "stokta" in av.group(1).lower()
@@ -1491,7 +1491,7 @@ def check_product(cfg, state, p, akakce, counts):
             notes[(simple(o.get("satici_gercek") or o["satici"]).split(" ")[0], round(o["fiyat"]))] = o["notlar"]
     if okunan:   # mağazanın kendi sayfası okunduysa fiyat sitelerindeki aynı ilanı at: eski fiyat ya da tükenmiş olabilir
         def stale(o):
-            if o["kaynak"] == "Mağaza":
+            if o["kaynak"] == "Mağaza" or seller_platform(o):   # başka sitedeki mağaza hesabı ayrı ilandır
                 return False
             name = squash(o.get("satici_gercek") or o["satici"])
             renk = o["renk"] if o["renk"] != "-" else title_color(p, o["baslik"])
