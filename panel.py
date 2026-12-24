@@ -16,6 +16,7 @@ import json
 import secrets
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -80,6 +81,62 @@ class Takip:
 
 
 TAKIP = Takip()
+
+# ---------------------------------------------------------------- yeni sürüm: çalışan kod diskteki dosyadan eski mi?
+KOD = [Path(__file__).resolve(), Path(t.__file__).resolve()]
+
+
+def _kod_ozeti():
+    return hashlib.sha256(b"".join(f.read_bytes() for f in KOD)).hexdigest()
+
+
+ACILIS_KODU = _kod_ozeti()
+_KOD_SON = {}
+
+
+def guncelleme_var():
+    """Panel açıldıktan sonra program dosyaları değiştiyse True (yeniden başlatılana kadar eski kod çalışır)."""
+    try:
+        im = [f.stat().st_mtime_ns for f in KOD]
+        if _KOD_SON.get("im") != im:
+            _KOD_SON.update(im=im, yeni=_kod_ozeti() != ACILIS_KODU)
+        return _KOD_SON["yeni"]
+    except OSError:
+        return False
+
+
+def kod_saglam():
+    """Yeniden başlatmadan önce: yarım kalmış bir dosya paneli hiç açılmaz hale getirmesin."""
+    for f in KOD:
+        try:
+            compile(f.read_bytes(), str(f), "exec")
+        except (SyntaxError, ValueError) as e:
+            raise ValueError(f"{f.name} hatalı, panel eski sürümle çalışmaya devam ediyor: {e}")
+
+
+def yeni_panel(port, takip):
+    """Aynı ayarlarla yeni bir panel süreci açar; o, bu süreç kapanana kadar bekler (--yeniden)."""
+    exe = Path(sys.executable)
+    if t.WINDOWS and exe.with_name("pythonw.exe").exists():
+        exe = exe.with_name("pythonw.exe")
+    cmd = [str(exe), str(KOD[0]), "--yeniden", "--tarayici-acma", "--port", str(port), "--klasor", str(t.DATA)]
+    if not takip:
+        cmd.append("--baslatma")
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if t.WINDOWS \
+        else {"start_new_session": True}
+    subprocess.Popen(cmd, cwd=str(KOD[0].parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, **kw)
+
+
+def eskiyi_bekle(port, sure=30):
+    """Yeniden başlatmada eski sürecin portu ve takip kilidini bırakmasını bekler."""
+    son = time.time() + sure
+    while time.time() < son:
+        kilit = t.TekKopya()
+        if port_free(port) and kilit.al():
+            kilit.birak()
+            return
+        time.sleep(0.3)
 
 
 def history(raw, limit=1500):
@@ -320,9 +377,11 @@ def durum():
     per = state.get("_urun") or {}
     raw = t.load_history(prods)
     hist = history(raw)
+    magazalar, son_kayitlar = t.store_lows(prods), t.recent_records(prods)
     items = []
     for p in prods:
         st = per.get(p["id"]) or {}
+        en_dusuk, en_dusuk_t = t.lowest_seen(p, raw.get(p["id"]), st.get("en_dusuk"), st.get("en_dusuk_zaman"))
         srcs = {}
         for u in p.get("linkler") or []:
             k = t.source_of(u)
@@ -337,11 +396,13 @@ def durum():
             "gecmis_aktarildi": (state.get("_gecmis_aktarildi") or {}).get(p["id"]),
             "sadece_distributor": bool(t.opt(cfg, p, "sadece_distributor", False)),
             "linkler": p.get("linkler") or [], "kaynaklar": srcs,
-            "son": st.get("son"), "en_dusuk": st.get("en_dusuk"), "en_dusuk_zaman": st.get("en_dusuk_zaman"),
+            "son": st.get("son"), "en_dusuk": en_dusuk, "en_dusuk_zaman": en_dusuk_t,
             "satici": st.get("satici"), "link": st.get("link"), "zaman": st.get("zaman"),
             "teklifler": st.get("teklifler") or [], "teklif_sayisi": st.get("teklif_sayisi"), "renk_fiyatlari": st.get("renk_fiyatlari") or {},
             "hedef_onerileri": [] if p.get("alindi") else
             t.target_suggestions(cfg, raw.get(p["id"]) or [], st.get("son")),
+            "magaza_dipleri": magazalar.get(p["id"], []), "son_kayitlar": son_kayitlar.get(p["id"], []),
+            "yanlis_fiyatlar": p.get("yanlis_fiyatlar") or [],
             "riskli": st.get("riskli") or [], "gecmis": hist.get(p["id"], []),
             "analiz": st.get("analiz") or {}, "alindi": p.get("alindi"),
             "koruma_gun": t.protection_days_left(cfg, p),
@@ -357,7 +418,7 @@ def durum():
     s["calisiyor"] = TAKIP.calisiyor()
     saved = sum((u["alindi"] or {}).get("tasarruf", 0) for u in items if u["alindi"])
     return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
-            "otobaslat": autostart_get(), "toplam_tasarruf": saved,
+            "guncelleme": guncelleme_var(), "otobaslat": autostart_get(), "toplam_tasarruf": saved,
             "kaynak_durumu": t.source_status(state),
             "silinenler": [{"id": x.get("id"), "ad": x.get("ad"), "silinme": x.get("silinme")}
                            for x in reversed(cfg.get("silinenler") or [])],
@@ -536,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    SADECE_YEREL = {"/api/kapat", "/api/otobaslat", "/api/telefon", "/api/telefon/pin"}
+    SADECE_YEREL = {"/api/kapat", "/api/yeniden_baslat", "/api/otobaslat", "/api/telefon", "/api/telefon/pin"}
 
     def do_POST(self):
         # Başka sitelerin bu panele istek atmasını engelle: izinli host + özel başlık
@@ -614,6 +675,10 @@ class Handler(BaseHTTPRequestHandler):
                 t.mute_product(cfg, d.get("id", ""), d.get("saat", 0))
             elif path == "/api/urun/satici_yoksay":
                 t.ignore_seller(cfg, d.get("id", ""), d.get("satici", ""))
+            elif path == "/api/urun/yanlis_fiyat":
+                t.mark_wrong_price(cfg, d.get("id", ""), d.get("satici"), d.get("fiyat"), bool(d.get("geri")))
+                if TAKIP.calisiyor():
+                    TAKIP.simdi()
             elif path == "/api/urun/geri_al":
                 t.unmark_bought(cfg, d.get("id", ""))
             elif path == "/api/otobaslat":
@@ -634,6 +699,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/telefon/pin":
                 ERISIM.pin_yenile()
                 t.log("Panel: telefon PIN'i yenilendi, telefon oturumları kapatıldı")
+            elif path == "/api/yeniden_baslat":
+                kod_saglam()
+                YENI_SUREC["takip"] = TAKIP.calisiyor()
+                t.log("Panel yeniden başlatılıyor")
+                TAKIP.durdur()
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif path == "/api/kapat":
                 TAKIP.durdur()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -648,6 +719,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 YENIDEN_BAGLA = threading.Event()
+YENI_SUREC = {}   # doluysa panel kapanırken yerine yenisi açılır
 
 
 class Sunucu(ThreadingHTTPServer):
@@ -683,9 +755,12 @@ def main():
     ap.add_argument("--baslatma", action="store_true", help="takibi otomatik başlatma")
     ap.add_argument("--tarayici-acma", action="store_true", help="tarayıcıyı otomatik açma")
     ap.add_argument("--klasor", help="config/state/log klasörü")
+    ap.add_argument("--yeniden", action="store_true", help=argparse.SUPPRESS)   # panel kendini yeniden başlatırken
     args = ap.parse_args()
     if args.klasor:
         t.set_data_dir(args.klasor)
+    if args.yeniden:
+        eskiyi_bekle(args.port)
     url = f"http://127.0.0.1:{args.port}/"
     if not port_free(args.port):   # panel zaten açık: sadece tarayıcıyı aç
         if not args.tarayici_acma:
@@ -715,6 +790,8 @@ def main():
         if TAKIP.thread:
             TAKIP.thread.join(timeout=5)
         t.log("Panel kapandı.")
+        if YENI_SUREC:
+            yeni_panel(args.port, YENI_SUREC["takip"])
 
 
 if __name__ == "__main__":

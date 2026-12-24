@@ -97,6 +97,8 @@ export function Chips({ items, onPick }: { items: { label: string; value: number
 export function OfferBadges({ o }: { o: Offer }) {
   return (
     <>
+      {o.dogrulandi && <span className="text-good">mağazada doğrulandı</span>}
+      {(o.kaynaklar?.length ?? 0) > 1 && <span title={o.kaynaklar!.join(", ")}>{o.kaynaklar!.length} yerde aynı fiyat</span>}
       {o.kargo === 0 && <span className="text-good">kargo bedava</span>}
       {!!o.kargo && o.kargo > 0 && <span>{TL(o.kargo)} kargo dahil</span>}
       {o.puan != null && <span>satıcı puanı {num(o.puan)}</span>}

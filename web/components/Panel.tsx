@@ -4,6 +4,7 @@ import { AnimatePresence, LazyMotion, MotionConfig, domAnimation } from "motion/
 import * as m from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useDeferredValue, useEffect, useState } from "react";
+import { api } from "@/lib/api";
 import { SORTS, gap, sortProducts, type Sort } from "@/lib/format";
 import { PanelProvider, usePanel } from "@/lib/panel";
 import { AddTile, BasketTile, BoughtTile, HERO_PRICE, HeroTile, MovesTile, ProductTile, StatusTile, SummaryTile } from "./tiles";
@@ -55,6 +56,7 @@ function Shell() {
       </header>
 
       <main>
+        {data?.guncelleme && <UpdateBar />}
         {data?.takip.son_hata && <p role="alert" className="mb-4 rounded-tile bg-bad-soft px-6 py-4 text-sm">Son hata: {data.takip.son_hata}</p>}
         {!data ? (offline ? <Offline /> : <Skeleton />) : (
           view === "urunler" ? <ProductsView onMore={() => go("hareketler")} /> : view === "hareketler" ? <ActivityView /> : <SettingsView />
@@ -77,6 +79,31 @@ function Shell() {
         </AnimatePresence>
       </div>
       {(sheet || ask) && <Sheets />}
+    </div>
+  );
+}
+
+/** Program dosyaları değişti ama panel hâlâ eski kodla çalışıyor. */
+function UpdateBar() {
+  const { data, say } = usePanel();
+  const [busy, setBusy] = useState(false);
+  const restart = async () => {
+    setBusy(true);
+    try { await api("/api/yeniden_baslat"); } catch (e) { setBusy(false); return say(`Olmadı: ${(e as Error).message}`); }
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const r = await fetch("/api/durum", { cache: "no-store" });
+        if (r.ok && !(await r.json()).guncelleme) return location.reload();
+      } catch { /* panel kapanıp açılıyor */ }
+    }
+    setBusy(false);
+    say("Panel açılmadı, panel.bat dosyasına çift tıkla");
+  };
+  return (
+    <div role="status" className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-tile bg-tag px-6 py-4 text-tag-ink">
+      <p className="min-w-0 flex-1 basis-60"><b className="font-semibold">Program güncellendi.</b> {data!.uzak ? "Yeni sürüm için bilgisayardaki panelden yeniden başlat." : "Yeni sürüm, panel yeniden başlayınca devreye girer."}</p>
+      {!data!.uzak && <Button className="!bg-tag-ink !text-tag" disabled={busy} onClick={restart}>{busy ? "Başlıyor…" : "Yeniden başlat"}</Button>}
     </div>
   );
 }

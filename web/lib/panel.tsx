@@ -22,6 +22,8 @@ export interface Ask {
   /** Verilirse sayı sorulur (ör. kaça aldın?) */
   value?: number;
   run: (value: string) => void;
+  /** İkinci seçenek (ör. satıcı yerine yalnızca bu fiyat) */
+  alt?: { label: string; run: () => void };
 }
 
 interface Ctx {

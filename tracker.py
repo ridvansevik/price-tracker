@@ -1461,6 +1461,149 @@ def migrate_state(cfg, state, prods):
 
 
 # ---------------------------------------------------------------- ana kontrol
+KAYNAK_SIRA = {"Mağaza": 0, "Epey": 1, "Cimri": 2, "Akakçe": 3}
+
+
+def merge_duplicates(offers):
+    """Aynı ilan birkaç fiyat sitesinden gelir; tek teklifte birleştirir, geldiği yerleri `kaynaklar`a yazar.
+    Akakçe satıcı adını kısalttığı ve mağazaya doğrudan link vermediği için adın başı da kabul edilir."""
+    out = []
+    for o in sorted(offers, key=lambda o: KAYNAK_SIRA.get(o["kaynak"], 9)):   # doğrudan linki olan önce
+        name, host = squash(merchant(o)), host_of(o["link"])
+        for x in out:
+            n, h = squash(merchant(x)), host_of(x["link"])
+            same = n == name or (min(len(n), len(name)) >= 4 and (n.startswith(name) or name.startswith(n)))
+            if (same and abs(x["fiyat"] - o["fiyat"]) <= 1 and x["renk"] == o["renk"]
+                    and (h == host or "akakce.com" in (h, host)) and o["kaynak"] not in x["kaynaklar"]):
+                x["kaynaklar"].append(o["kaynak"])
+                x["notlar"] = list(dict.fromkeys((x.get("notlar") or []) + (o.get("notlar") or [])))
+                for k in ("satici_puani", "kargo"):
+                    if x.get(k) is None:
+                        x[k] = o.get(k)
+                if x.get("guven") == "bilinmiyor":
+                    x["guven"] = o.get("guven")
+                break
+        else:
+            o["kaynaklar"] = [o["kaynak"]]
+            out.append(o)
+    return out
+
+
+def read_offer_page(cfg, o):
+    """Teklifin kendi sayfası: 'ayni', 'yok' (tükenmiş), 'belirsiz' ya da sayfadaki daha yüksek fiyat (sayı)."""
+    r = parse_store_page(cfg, o["link"], fetch(o["link"], ["chrome", "safari17_0"]))
+    if not r:
+        return "belirsiz"
+    want, got = capacities(o["baslik"]), capacities(r.get("ad"))
+    if want and got and not want & got:
+        return "belirsiz"
+    who, name = squash(r.get("satici_adi") or ""), squash(merchant(o))
+    if who and not (who.startswith(name) or name.startswith(who)):
+        return "belirsiz"   # sayfada başka bir satıcı öne çıkmış; bu ilan hakkında bir şey söylemez
+    if not r["stok"]:
+        return "yok"
+    page, seen = r.get("efektif"), o.get("fiyat_urun", o["fiyat"])
+    if not page:
+        return "belirsiz"
+    return page if page > seen * 1.003 else "ayni"
+
+
+def verify_cheapest(cfg, state, p, offers, limit=4):
+    """En ucuzdan başlayıp ilk doğrulanan teklife kadar her teklifi mağazanın kendi sayfasından kontrol eder.
+    Tükenmişse atar, sayfada daha pahalıysa gerçek fiyatı yazar. Sonuç dogrulama_dk boyunca hatırlanır."""
+    for o in offers:
+        o["dogrulandi"] = o["kaynak"] == "Mağaza"
+    if not cfg.get("fiyat_dogrulama", True):
+        return offers
+    cache, now = state.setdefault("_dogrulama", {}), time.time()
+    ttl = float(cfg.get("dogrulama_dk", 15)) * 60
+    for k in [k for k, v in cache.items() if now - v["t"] > ttl]:
+        del cache[k]
+    offers, tried, done = sorted(offers, key=lambda o: o["fiyat"]), 0, set()
+    while True:
+        o = next((x for x in offers if x["dogrulandi"] or id(x) not in done), None)
+        if o is None or o["dogrulandi"]:
+            break
+        done.add(id(o))
+        host = host_of(o["link"])
+        if source_of(o["link"]) in ("epey", "cimri", "akakce") or host_paused(state, host):
+            continue   # mağaza sayfasının adresi bilinmiyor ya da siteye ara verildi
+        key = f"{o['link']}|{o['fiyat']:.0f}"
+        if key not in cache:
+            if tried >= limit:
+                break
+            tried += 1
+            try:
+                res = read_offer_page(cfg, o)
+                host_ok(state, host)
+            except BotEngeli:
+                host_blocked(state, host)
+                continue
+            except Exception as e:
+                log(f"Doğrulama {host}: sayfa okunamadı ({str(e)[:60]})")
+                res = "belirsiz"
+            cache[key] = {"sonuc": res, "t": now}
+        res = cache[key]["sonuc"]
+        if res == "ayni":
+            o["dogrulandi"] = True
+        elif res == "yok":
+            log(f"[{p['id']}] {merchant(o)} {tl(o['fiyat'])}: kendi sayfasında tükenmiş, sayılmadı")
+            offers = [x for x in offers if x is not o]
+        elif res != "belirsiz":
+            real = round(res + (o["fiyat"] - o.get("fiyat_urun", o["fiyat"])), 2)
+            log(f"[{p['id']}] {merchant(o)}: {o['kaynak']} {tl(o['fiyat'])} diyor, kendi sayfasında {tl(real)}")
+            o.update(fiyat=real, dogrulandi=True)
+            o.pop("fiyat_urun", None)
+            offers.sort(key=lambda x: x["fiyat"])
+    return offers
+
+
+YANLIS_GUN = 7   # yanlış işaretlenen fiyat bu kadar gün sayılmaz; sonra aynı fiyat gerçekten gelmiş olabilir
+
+
+def is_wrong_price(p, seller, price, when=None):
+    """Kullanıcı bu satıcının bu fiyatını panelden yanlış diye işaretledi mi?"""
+    when = when or datetime.now()
+    for y in p.get("yanlis_fiyatlar") or []:
+        # Cimri'den alınan geçmişte satıcı yazmaz, aynı fiyat aynı ilandır
+        if abs(y["fiyat"] - price) <= 1 and (seller == GECMIS_KAYNAK or squash(y["satici"]) == squash(seller)):
+            if when <= datetime.strptime(y["t"], "%Y-%m-%d %H:%M") + timedelta(days=YANLIS_GUN):
+                return True
+    return False
+
+
+def drop_wrong(p, offers):
+    return [o for o in offers if not any(is_wrong_price(p, s, o["fiyat"])
+                                         for s in {merchant(o), o.get("satici_gercek") or o["satici"]})]
+
+
+def mark_wrong_price(cfg_raw, pid, seller, price, undo=False):
+    """Bir satıcının fiyatını yanlış diye işaretler: geçmişte, grafikte ve alarmda sayılmaz. undo: geri alır.
+    fiyat_gecmisi.csv'ye dokunulmaz, kayıt sadece okunurken atlanır."""
+    seller, price = (seller or "").strip(), _num_or_0(price)
+    if not seller or price <= 0:
+        raise ValueError("Satıcı ve fiyat gerekli.")
+    cfg, _ = to_new_config(cfg_raw)
+    for p in cfg["urunler"]:
+        if p.get("id") == pid:
+            p["yanlis_fiyatlar"] = [y for y in p.get("yanlis_fiyatlar") or []
+                                    if not (squash(y["satici"]) == squash(seller) and abs(y["fiyat"] - price) <= 1)]
+            if not undo:
+                p["yanlis_fiyatlar"].append({"satici": seller, "fiyat": price,
+                                             "t": datetime.now().strftime("%Y-%m-%d %H:%M")})
+            save_json(CONFIG, cfg)
+            return p
+    raise ValueError(f"'{pid}' bulunamadı.")
+
+
+def lowest_seen(p, points, low, when):
+    """Kayıtlı en düşük fiyat yanlış işaretlenen bir fiyatsa kalan geçmişten yeniden bulur."""
+    if low and points and any(abs(y["fiyat"] - low) <= 1 for y in p.get("yanlis_fiyatlar") or []):
+        t0, v = min(points, key=lambda x: x[1])
+        return v, t0.strftime("%Y-%m-%d %H:%M")
+    return low, when
+
+
 def check_product(cfg, state, p, akakce, counts):
     """Bir ürünün bütün kaynaklarını okur, filtreler. Döner: geçerli teklifler."""
     epey, cimri = scrape_epey(cfg, p), scrape_cimri(cfg, p, state)
@@ -1505,7 +1648,7 @@ def check_product(cfg, state, p, akakce, counts):
             name = squash(o.get("satici_gercek") or o["satici"])
             if k[0] and k[0] in name and abs(o["fiyat"] - k[1]) <= max(300, k[1] * 0.003):
                 o["notlar"] = list(dict.fromkeys((o.get("notlar") or []) + ns))
-    return offers
+    return verify_cheapest(cfg, state, p, merge_duplicates(drop_wrong(p, offers)))
 
 
 GECMIS_KAYNAK = "Cimri geçmişi"
@@ -1539,32 +1682,79 @@ def import_history(cfg, state, p, cur, own_points):
     log(f"[{p['id']}] Cimri'den {len(rows)} günlük geçmiş fiyat içe aktarıldı")
 
 
-def load_history(prods, imported=True):
-    """fiyat_gecmisi.csv -> {urun_id: [(datetime, fiyat), ...]} zamana göre sıralı
-    (eski '256GB' satırları iPhone ürününe eşlenir; imported=False: Cimri'den aktarılanlar hariç)."""
-    out = {x["id"]: [] for x in prods}
-    alias = {x["id"].rsplit("-", 1)[-1].upper(): x["id"] for x in prods if x["id"].startswith("iphone17pro-")}
-    if not HISTORY.exists():
-        return out
+_GECMIS = {"anahtar": None, "satirlar": []}
+
+
+def history_rows():
+    """fiyat_gecmisi.csv satırları: (zaman, ürün, fiyat, satıcı, kaynak). Dosya değişmedikçe yeniden okunmaz."""
     try:
+        st = HISTORY.stat()
+        key = (str(HISTORY), st.st_mtime_ns, st.st_size)
+        if _GECMIS["anahtar"] == key:
+            return _GECMIS["satirlar"]
         with HISTORY.open(encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f, delimiter=";"))[1:]
     except OSError:
-        return out
+        return []
+    out = []
     for r in rows:
-        if len(r) < 3:
+        try:
+            out.append((datetime.strptime(r[0], "%Y-%m-%d %H:%M"), r[1], float(r[2]),
+                        r[4] if len(r) > 4 else "", r[5] if len(r) > 5 else ""))
+        except (ValueError, IndexError):
+            pass
+    _GECMIS.update(satirlar=out, anahtar=key)
+    return out
+
+
+def _history_alias(prods):
+    """Eski '256GB' satırları iPhone ürününe eşlenir."""
+    return {x["id"].rsplit("-", 1)[-1].upper(): x["id"] for x in prods if x["id"].startswith("iphone17pro-")}
+
+
+def load_history(prods, imported=True):
+    """{urun_id: [(datetime, fiyat), ...]} zamana göre sıralı; yanlış işaretlenen fiyatlar hariç
+    (imported=False: Cimri'den aktarılanlar da hariç)."""
+    by_id, alias = {x["id"]: x for x in prods}, _history_alias(prods)
+    out = {k: [] for k in by_id}
+    for t, pid, v, seller, src in history_rows():
+        pid = alias.get(pid, pid)
+        if pid not in out or (not imported and src == GECMIS_KAYNAK) or is_wrong_price(by_id[pid], seller, v, t):
             continue
-        pid = alias.get(r[1], r[1])
-        if not imported and len(r) > 5 and r[5] == GECMIS_KAYNAK:
-            continue
-        if pid in out:
-            try:
-                out[pid].append((datetime.strptime(r[0], "%Y-%m-%d %H:%M"), float(r[2])))
-            except ValueError:
-                pass
+        out[pid].append((t, v))
     for v in out.values():
         v.sort(key=lambda x: x[0])
     return out
+
+
+def recent_records(prods, n=8):
+    """Geçmişe yazılmış son farklı en ucuz fiyatlar, en yeni önce: {urun_id: [{satici, fiyat, t}]}"""
+    by_id, alias = {x["id"]: x for x in prods}, _history_alias(prods)
+    seen = {k: {} for k in by_id}
+    for t, pid, v, seller, src in reversed(history_rows()):
+        pid = alias.get(pid, pid)
+        if pid not in seen or len(seen[pid]) >= n or not seller or src == GECMIS_KAYNAK:
+            continue
+        key = (squash(seller), round(v))
+        if key not in seen[pid] and not is_wrong_price(by_id[pid], seller, v, t):
+            seen[pid][key] = {"satici": seller, "fiyat": v, "t": t.strftime("%Y-%m-%d %H:%M")}
+    return {k: list(d.values()) for k, d in seen.items()}
+
+
+def store_lows(prods, n=6):
+    """En ucuz teklifi vermiş satıcılar ve gördüğümüz en düşük fiyatları:
+    {urun_id: [{satici, fiyat, t (o fiyatın son görüldüğü an)}]}"""
+    by_id, alias = {x["id"]: x for x in prods}, _history_alias(prods)
+    best = {k: {} for k in by_id}
+    for t, pid, v, seller, src in history_rows():
+        pid = alias.get(pid, pid)
+        if pid not in best or src == GECMIS_KAYNAK or not seller or is_wrong_price(by_id[pid], seller, v, t):
+            continue
+        cur = best[pid].get(squash(seller))
+        if not cur or v < cur["fiyat"] or (v == cur["fiyat"] and t >= cur["t"]):
+            best[pid][squash(seller)] = {"satici": seller, "fiyat": v, "t": t}
+    return {k: [{**x, "t": x["t"].strftime("%Y-%m-%d %H:%M")}
+                for x in sorted(d.values(), key=lambda x: x["fiyat"])[:n]] for k, d in best.items()}
 
 
 def price_stats(points, cur, now=None):
@@ -1822,7 +2012,8 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
                     o["kaynak"], len(offers), o["link"]])
 
     prev = per.get(p["id"], {})
-    lowest, last = prev.get("en_dusuk"), prev.get("son")
+    lowest, lowest_t = lowest_seen(p, hist, prev.get("en_dusuk"), prev.get("en_dusuk_zaman"))
+    last = prev.get("son")
     target = float(p.get("hedef_fiyat") or 0)
     early = float(p.get("erken_uyari_fiyat") or 0)
     arrow = ""
@@ -1852,7 +2043,9 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     extra = "\n".join(x for x in (("⚠️ " + stats["sahte"]) if stats.get("sahte") else "",
                                    stats["yorum"] if stats["seviye"] != "yok" else "",
                                    ("📅 " + adv["metin"]) if adv and adv["tavsiye"] != "bilgi" else "") if x)
-    alarm_body = body + (f"\n{extra}" if extra else "")
+    check = ("✅ Fiyat mağazanın kendi sayfasında da böyle" if o.get("dogrulandi")
+             else "⚠️ Fiyat mağazanın sayfasından doğrulanamadı, almadan önce bak")
+    alarm_body = f"{check}\n{body}" + (f"\n{extra}" if extra else "")
     if last and o["fiyat"] < last - 1:
         state["_hizli_son"] = datetime.now().isoformat(timespec="seconds")   # düşüş: bir süre sık kontrol
     bought = p.get("alindi")
@@ -1897,13 +2090,14 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
         "analiz": stats,
         "son": o["fiyat"],
         "en_dusuk": min(o["fiyat"], lowest) if lowest else o["fiyat"],
-        "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else prev.get("en_dusuk_zaman"),
+        "en_dusuk_zaman": now if (not lowest or o["fiyat"] < lowest) else lowest_t,
         "satici": seller, "link": o["link"], "zaman": now,
         "riskli": (state.get("_riskli") or {}).get(p["id"]) or [],
         "teklifler": [{"fiyat": x["fiyat"], "satici": x.get("satici_gercek") or x["satici"],
                        "renk": x["renk"], "kaynak": x["kaynak"], "link": x["link"],
                        "notlar": x.get("notlar") or [], "kargo": x.get("kargo"), "guven": x.get("guven"),
-                       "puan": x.get("satici_puani")}
+                       "puan": x.get("satici_puani"), "kaynaklar": x.get("kaynaklar") or [x["kaynak"]],
+                       "dogrulandi": bool(x.get("dogrulandi"))}
                       for x in sorted(offers, key=lambda y: y["fiyat"])[:15]],
         "teklif_sayisi": len(offers),
         "renk_fiyatlari": {c: min(x["fiyat"] for x in offers if x["renk"] == c)
@@ -1959,6 +2153,7 @@ def check_once(cfg):
         if not offers:
             continue
         apply_card_campaigns(cfg, offers, state.get("_oto_kampanyalar", []))
+        offers = drop_wrong(p, offers) or offers   # kart puanı düşülmüş fiyat yanlış işaretlenmiş olabilir
         s, sc = evaluate(cfg, state, p, offers, now, hist.get(p["id"]), p["id"] in back)
         try:
             import_history(cfg, state, p, min(o["fiyat"] for o in offers), hist.get(p["id"]) or [])

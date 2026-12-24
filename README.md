@@ -56,6 +56,16 @@ Bir ürünün adına dokununca ayrıntısı açılır: grafik, teklifler, fiyat 
 
 Önceki panel duruyor: `http://127.0.0.1:8765/eski` (Ayarlar'ın altındaki "Eski panel" bağlantısı). Aşağıdaki açıklamalarda "kart" ve "sayfanın altı" eski paneldeki yerleri anlatır; aynı özellikler yeni panelde ürün ayrıntısında, Hareketler'de ya da Ayarlar'dadır.
 
+**Mağazada doğrulandı:** En ucuz teklif bir fiyat sitesinden geldiyse program onu mağazanın kendi sayfasından da kontrol eder. Fiyat tutuyorsa teklifin altında "mağazada doğrulandı" yazar. Sayfada daha pahalıysa gerçek fiyat yazılır, tükenmişse teklif sayılmaz. Doğrulanamayan fiyat için de alarm gelir, ama bildirimde bu belirtilir. Kapatmak için `fiyat_dogrulama: false`; sonuç `dogrulama_dk` (15) dakika hatırlanır.
+
+**Tekrarlar:** Aynı ilan Epey, Cimri ve Akakçe'den ayrı ayrı gelirse tek satırda birleşir ("3 yerde aynı fiyat").
+
+**Yanlış fiyat:** Teklifin yanındaki çarpıya, sonra "Sadece bu fiyat yanlış"a bas. Satıcının o fiyatı geçmişte, grafikte, yorumda ve alarmda sayılmaz; 7 gün sonra aynı fiyat yeniden görülürse yine sayılır. Eski kayıtlar için "Kim ne kadara kadar indi?" bölümündeki "Yanlış" düğmesini kullan. Geçmiş dosyası değişmez, istediğinde geri alabilirsin.
+
+**Kim ne kadara kadar indi?** En ucuz teklifi vermiş satıcıları, en düşük fiyatlarını ve o fiyatın son görüldüğü zamanı listeler.
+
+**Güncelleme:** Program dosyaları değişince (ör. `git pull`) panelin üstünde "Program güncellendi" çıkar. "Yeniden başlat" paneli ve takibi yeni sürümle açar.
+
 **Fiyat yorumu:** Her kartta fiyatın iyi olup olmadığı yazar, ör. "Son 12 günün en düşük fiyatı" ya da "ortalamanın %5 üstünde — acele etme". Yorum, son 30 günün günlük ortanca fiyatlarına göre yapılır; tek seferlik hatalı ilanlar yorumu bozmaz.
 
 **Sahte indirim uyarısı:** Fiyat en az 2 gün %4'ten fazla yükseltilip sonra eski seviyesine indirildiyse kırmızı uyarı çıkar. Bu uyarı bildirime de eklenir.

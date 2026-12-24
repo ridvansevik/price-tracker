@@ -41,19 +41,40 @@ function OfferRow({ o, onIgnore }: { o: Offer; onIgnore: () => void }) {
           {o.notlar?.map((n) => <span key={n}>{n}</span>)}
         </span>
       </a>
-      <button type="button" onClick={onIgnore} aria-label={`${o.satici} satıcısını yok say`} title="Bu satıcıyı yok say"
+      <button type="button" onClick={onIgnore} aria-label={`${o.satici}: yanlış fiyat ya da yok say`} title="Fiyat yanlış ya da satıcıyı yok say"
         className="-mr-3 grid size-11 shrink-0 place-items-center rounded-full text-muted transition hover:bg-bad-soft hover:text-bad active:scale-90"><Icon name="close" className="size-4" /></button>
     </li>
   );
 }
+
+type Kayit = Product["son_kayitlar"][number];
+
+const RecordList = ({ items, onWrong }: { items: Kayit[]; onWrong: (x: Kayit) => void }) => (
+  <ul>{items.map((x) => (
+    <li key={x.satici + x.fiyat} className="flex items-center gap-3 border-b border-line py-1 last:border-0">
+      <span className="min-w-0 flex-1 py-2"><span className="block truncate font-medium">{x.satici}</span><span className="tnum text-sm text-muted">{day(x.t)}</span></span>
+      <span className="tnum font-semibold">{TL(x.fiyat)}</span>
+      <button type="button" aria-label={`${x.satici} ${TL(x.fiyat)} fiyatı yanlış`} className={btn("quiet", "-mr-3 shrink-0")} onClick={() => onWrong(x)}>Yanlış</button>
+    </li>
+  ))}</ul>
+);
 
 function ProductSheet({ u, onClose }: { u: Product; onClose: () => void }) {
   const { act, open, setAsk } = usePanel();
   const [all, setAll] = useState(false);
   const colors = Object.entries(u.renk_fiyatlari).sort((a, b) => a[1] - b[1]);
   const best = u.teklifler[0];
+  const wrong = (x: { satici: string; fiyat: number }, geri = false) =>
+    act("/api/urun/yanlis_fiyat", { id: u.id, satici: x.satici, fiyat: x.fiyat, geri }, geri ? "Fiyat yeniden sayılacak" : "Fiyat artık sayılmıyor");
+  const askWrong = (x: Kayit) => setAsk({
+    title: "Bu fiyat yanlış mı?", body: `${x.satici} için ${TL(x.fiyat)} kayıtları geçmişten, grafikten ve yorumlardan çıkar. Geri alabilirsin.`,
+    ok: "Yanlış, çıkar", run: () => wrong(x),
+  });
   const ignore = (o: Offer) => setAsk({
-    title: `${o.satici} yok sayılsın mı?`, body: `Bu satıcının teklifleri "${u.ad}" için artık sayılmaz. Düzenle ekranından geri alabilirsin.`, ok: "Yok say",
+    title: `${o.satici} teklifi sayılmasın mı?`,
+    body: `Fiyat yanlışsa yalnızca ${TL(o.fiyat)} fiyatını çıkar. Satıcıya güvenmiyorsan bütün tekliflerini yok say. İkisini de geri alabilirsin.`,
+    ok: "Satıcıyı yok say",
+    alt: { label: "Sadece bu fiyat yanlış", run: () => wrong(o) },
     run: () => act("/api/urun/satici_yoksay", { id: u.id, satici: o.satici }, "Satıcı yok sayıldı, sonraki kontrolde uygulanır"),
   });
   return (
@@ -102,6 +123,30 @@ function ProductSheet({ u, onClose }: { u: Product; onClose: () => void }) {
         </Section>
       )}
 
+      {!!u.magaza_dipleri.length && (
+        <Section title="Kim ne kadara kadar indi?">
+          <p className="mb-2 text-sm text-muted">En ucuz teklifi vermiş satıcılar ve gördüğümüz en düşük fiyatları, son görüldüğü zamanla. Yanlış olanı çıkarırsan geçmişte ve yorumlarda da sayılmaz.</p>
+          <RecordList items={u.magaza_dipleri} onWrong={askWrong} />
+          {!!u.son_kayitlar.length && (
+            <details className="mt-4">
+              <summary className="min-h-11 py-2.5 text-sm text-muted">En ucuz teklifin son değişimleri</summary>
+              <RecordList items={u.son_kayitlar} onWrong={askWrong} />
+            </details>
+          )}
+        </Section>
+      )}
+
+      {!!u.yanlis_fiyatlar.length && (
+        <Section title="Yanlış dediğin fiyatlar">
+          <ul>{u.yanlis_fiyatlar.map((x) => (
+            <li key={x.satici + x.fiyat} className="flex items-center gap-3 border-b border-line py-1 last:border-0">
+              <span className="min-w-0 flex-1 truncate">{x.satici}</span><span className="tnum text-muted">{TL(x.fiyat)}</span>
+              <button type="button" className={btn("quiet", "-mr-3 shrink-0")} onClick={() => wrong(x, true)}>Geri al</button>
+            </li>
+          ))}</ul>
+        </Section>
+      )}
+
       {!!u.riskli.length && (
         <Section title="Daha ucuz ama riskli">
           <p className="mb-2 text-sm text-muted">Bu teklifler alarmda sayılmadı.</p>
@@ -147,7 +192,8 @@ function AskSheet({ ask, onClose }: { ask: Ask; onClose: () => void }) {
       <form onSubmit={(e) => { e.preventDefault(); onClose(); ask.run(v); }}>
         {ask.body && <p className="text-muted">{ask.body}</p>}
         {ask.value != null && <input aria-label="Fiyat (TL)" inputMode="decimal" className={`${input} tnum mt-5 !text-2xl font-semibold`} value={v} onChange={(e) => setV(e.target.value)} autoFocus />}
-        <div className="mt-8 flex gap-2">
+        {ask.alt && <Button className="mt-8 w-full" onClick={() => { onClose(); ask.alt!.run(); }}>{ask.alt.label}</Button>}
+        <div className={`${ask.alt ? "mt-2" : "mt-8"} flex gap-2`}>
           <Button className="flex-1" onClick={onClose}>Vazgeç</Button>
           <button type="submit" className={btn(ask.danger ? "solidDanger" : "primary", "flex-1")}>{ask.ok}</button>
         </div>

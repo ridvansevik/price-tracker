@@ -8,6 +8,8 @@ export interface Offer {
   notlar?: string[];
   kargo?: number | null;
   puan?: number | null;
+  kaynaklar?: string[];
+  dogrulandi?: boolean;
 }
 
 export interface Product {
@@ -37,6 +39,9 @@ export interface Product {
   teklif_sayisi?: number | null;
   renk_fiyatlari: Record<string, number>;
   hedef_onerileri: { etiket: string; fiyat: number }[];
+  magaza_dipleri: { satici: string; fiyat: number; t: string }[];
+  son_kayitlar: { satici: string; fiyat: number; t: string }[];
+  yanlis_fiyatlar: { satici: string; fiyat: number; t: string }[];
   riskli: { fiyat: number; satici: string; link: string; neden: string }[];
   gecmis: Point[];
   analiz: { yorum?: string; seviye?: string; sahte?: string; ort30?: number };
@@ -75,6 +80,7 @@ export interface Durum {
   urunler: Product[];
   log: string[];
   otobaslat: boolean;
+  guncelleme?: boolean;
   toplam_tasarruf: number;
   kaynak_durumu: {
     kaynaklar: { kaynak: string; son_basari?: string; son_sayi: number; bos_tur: number; durum: "iyi" | "uyari" | "hata" }[];
