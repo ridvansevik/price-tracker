@@ -5,7 +5,7 @@ import * as m from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useDeferredValue, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { SORTS, gap, sortProducts, type Sort } from "@/lib/format";
+import { SORTS, gap, span, sortProducts, type Sort } from "@/lib/format";
 import { PanelProvider, usePanel } from "@/lib/panel";
 import { AddTile, BasketTile, BoughtTile, HERO_PRICE, HeroTile, MovesTile, ProductTile, StatusTile, SummaryTile } from "./tiles";
 import { Button, Icon, input } from "./ui";
@@ -56,7 +56,7 @@ function Shell() {
       </header>
 
       <main>
-        {data?.guncelleme && <UpdateBar />}
+        {data?.guncelleme ? <UpdateBar /> : <AutostartBar />}
         {data?.takip.son_hata && <p role="alert" className="mb-4 rounded-tile bg-bad-soft px-6 py-4 text-sm">Son hata: {data.takip.son_hata}</p>}
         {!data ? (offline ? <Offline /> : <Skeleton />) : (
           view === "urunler" ? <ProductsView onMore={() => go("hareketler")} /> : view === "hareketler" ? <ActivityView /> : <SettingsView />
@@ -104,6 +104,25 @@ function UpdateBar() {
     <div role="status" className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-tile bg-tag px-6 py-4 text-tag-ink">
       <p className="min-w-0 flex-1 basis-60"><b className="font-semibold">Program güncellendi.</b> {data!.uzak ? "Yeni sürüm için bilgisayardaki panelden yeniden başlat." : "Yeni sürüm, panel yeniden başlayınca devreye girer."}</p>
       {!data!.uzak && <Button className="!bg-tag-ink !text-tag" disabled={busy} onClick={restart}>{busy ? "Başlıyor…" : "Yeniden başlat"}</Button>}
+    </div>
+  );
+}
+
+/** Takip sık sık kapalı kalıyor ve bilgisayarla birlikte başlamıyor. */
+function AutostartBar() {
+  const { data, act } = usePanel();
+  const [hidden, setHidden] = useState(true);
+  useEffect(() => { try { setHidden(!!localStorage.getItem("fp_otobaslat_gizle")); } catch { setHidden(false); } }, []);
+  const a = data?.aciklik;
+  if (hidden || !a || data!.uzak || data!.otobaslat || a.kapali_saat < 12) return null;
+  const hide = () => { setHidden(true); try { localStorage.setItem("fp_otobaslat_gizle", "1"); } catch { /* özel pencere */ } };
+  return (
+    <div role="status" className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-tile bg-tile px-6 py-4">
+      <p className="min-w-0 flex-1 basis-60"><b className="font-semibold">Takip son {a.gun} günde toplam {span(a.kapali_saat)} kapalıydı.</b> Bilgisayar açılınca kendiliğinden başlasın mı?</p>
+      <div className="flex gap-2">
+        <Button variant="primary" onClick={() => act("/api/otobaslat", { acik: true }, "Takip bilgisayarla birlikte başlayacak")}>Kendiliğinden başlat</Button>
+        <Button variant="quiet" onClick={hide}>Gerek yok</Button>
+      </div>
     </div>
   );
 }

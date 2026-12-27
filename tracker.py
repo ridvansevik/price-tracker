@@ -13,6 +13,7 @@ Kullanım:
     --klasor KLASÖR                           config/state/log dosyaları için başka klasör kullan
 """
 import argparse
+import base64
 import csv
 import json
 import os
@@ -581,6 +582,88 @@ def notify(cfg, title, body, url=None, oncelik=5):
                                 "parse_mode": "Markdown", "disable_web_page_preview": True}, timeout=15)
         except Exception as e:
             log(f"Telegram HATA: {e}")
+
+
+# ---------------------------------------------------------------- takip durursa telefona haber
+# Bilgisayar kapalıyken program bildirim gönderemez. Bu yüzden çalışırken ntfy'ye ileri tarihli bir uyarı bırakılır
+# ve her yarım saatte bir ertelenir. Takip durursa erteleyen kalmaz, uyarıyı ntfy kendisi gönderir.
+NOBET_KIMLIK = "takip-nobeti"
+NOBET_YENILE = 30 * 60
+_NOBET = {"son": 0.0, "gonderim": 0.0}
+
+
+def silence_hours(cfg):
+    """Takip kaç saat susarsa telefona haber gitsin (0: kapalı)."""
+    try:
+        return min(72.0, max(0.0, float((cfg.get("bildirim") or {}).get("durma_uyarisi_saat", 6))))
+    except (TypeError, ValueError):
+        return 6.0
+
+
+def silence_delay(b, hours, now=None):
+    """Uyarının gideceği ana kadar saniye. Gece sessizliğine denk gelirse sabaha kalır (ntfy sınırı 3 gün)."""
+    now = now or datetime.now()
+    at = now + timedelta(hours=hours)
+    for _ in range(24 * 12):
+        if not phone_quiet_now(b, at):
+            break
+        at += timedelta(minutes=5)
+    return int(min((at - now).total_seconds(), 3 * 86400 - 60))
+
+
+def arm_silence_alarm(cfg, hours=None, stopped=False, timeout=15):
+    """İleri tarihli 'takip durdu' uyarısını kurar; aynı kimlikle gönderilen yeni uyarı eskisinin yerine geçer."""
+    b = cfg.get("bildirim") or {}
+    hours = silence_hours(cfg) if hours is None else hours
+    if not b.get("ntfy_konu") or hours <= 0:
+        return False
+    if not stopped and time.time() - _NOBET["son"] < NOBET_YENILE:
+        return True
+    now = datetime.now()
+    title = "⏸️ Fiyat takibi hâlâ kapalı" if stopped else "⚠️ Fiyat takibi durmuş görünüyor"
+    body = (f"Takibi sen durdurdun ({now:%d.%m %H:%M}). Kapalıyken indirimlerden haberin olmaz.\n" if stopped else
+            f"{now:%d.%m %H:%M} sonrasında haber alınamadı. Bilgisayar ya da panel kapanmış olabilir.\n")
+    body += "Devam etmek için bilgisayarda panel.bat dosyasını aç."
+    try:
+        # ntfy.sh neredeyse aynı anda gelen iki uyarıyı eşleştiremiyor, ikisi de kalıyor (denendi): araya zaman koy
+        time.sleep(max(0.0, min(5.0, _NOBET["gonderim"] + 5 - time.time())))
+        r = requests.post(_nobet_adresi(b), data=body.encode("utf-8"), timeout=timeout,
+                          headers={"Title": "=?UTF-8?B?" + base64.b64encode(title.encode("utf-8")).decode() + "?=",
+                                   "Delay": f"{silence_delay(b, hours, now)}s", "Priority": "4"})
+        _NOBET["gonderim"] = time.time()
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        if not stopped:
+            _NOBET["son"] = time.time()
+        return True
+    except Exception as e:
+        log(f"Durma uyarısı kurulamadı HATA: {str(e)[:80]}")
+        return False
+
+
+def _nobet_adresi(b):
+    return f"{(b.get('ntfy_sunucu') or 'https://ntfy.sh').rstrip('/')}/{b['ntfy_konu']}/{NOBET_KIMLIK}"
+
+
+def cancel_silence_alarm(cfg):
+    b = cfg.get("bildirim") or {}
+    _NOBET["son"] = 0.0
+    if b.get("ntfy_konu"):
+        time.sleep(max(0.0, min(5.0, _NOBET["gonderim"] + 5 - time.time())))
+        r = requests.delete(_nobet_adresi(b), timeout=15)
+        if r.status_code != 200:
+            raise ValueError(f"Bekleyen uyarı silinemedi (HTTP {r.status_code}), birazdan tekrar dene.")
+
+
+def set_silence_alarm(cfg_raw, on):
+    cfg, _ = to_new_config(cfg_raw)
+    if on and not (cfg.get("bildirim") or {}).get("ntfy_konu"):
+        raise ValueError("Önce telefon bildirimini kur (config.json → bildirim → ntfy_konu).")
+    if not on:
+        cancel_silence_alarm(cfg)
+    cfg.setdefault("bildirim", {})["durma_uyarisi_saat"] = 6 if on else 0
+    save_json(CONFIG, cfg)
+    _NOBET["son"] = 0.0
 
 
 def _xml(s):
@@ -1399,7 +1482,7 @@ def source_status(state):
             "hatalar": [{"site": k, "tur": v} for k, v in sorted(fails.items(), key=lambda x: -x[1])]}
 
 
-def top_lines(offers, n=3):
+def top_lines(offers, n=3, notes=True):
     lines, seen = [], set()
     for o in sorted(offers, key=lambda x: (x["fiyat"], x["kaynak"] != "Mağaza")):
         name = o.get("satici_gercek") or o["satici"]
@@ -1407,7 +1490,7 @@ def top_lines(offers, n=3):
         if k in seen:
             continue
         seen.add(k)
-        extra = f" [{'; '.join(o['notlar'])}]" if o.get("notlar") else ""
+        extra = f" [{'; '.join(o['notlar'])}]" if notes and o.get("notlar") else ""
         color = f" · {o['renk']}" if o.get("renk") and o["renk"] != "-" else ""
         lines.append(f"{tl(o['fiyat'])} · {name}{color}{extra}")
         if len(lines) == n:
@@ -1427,13 +1510,22 @@ def maybe_summary(cfg, state, by_product):
         if at <= now and (now - at).total_seconds() < 3 * 3600 and key > (state.get("_son_ozet") or ""):
             state["_son_ozet"] = key
             n = 3 if len(by_product) == 1 else 2
-            parts = []
+            parts, changed, last = [], 0, state.setdefault("_ozet_fiyat", {})
+            same = "🕘 Özet: fiyatlar aynı" if last else "🕘 Fiyat özeti"
             for p, offers in by_product:
-                lines = top_lines(offers, n)
-                if lines:
-                    parts.append(f"{p['ad']}:\n" + "\n".join(lines))
-            notify(cfg, "🕘 Fiyat takibi günlük özet", "Takip çalışıyor. En ucuz uygunlar:\n" + "\n".join(parts),
-                   oncelik=2)
+                lines = top_lines(offers, n, notes=False)
+                if not lines:
+                    continue
+                cur = min(o["fiyat"] for o in offers)
+                old, last[p["id"]] = last.get(p["id"]), cur
+                d = cur - old if old else 0
+                changed += abs(d) >= 1
+                diff = f" ({tl(abs(d))} {'düştü ↓' if d < 0 else 'arttı ↑'})" if abs(d) >= 1 else ""
+                target = float(p.get("hedef_fiyat") or 0)
+                left = f"\nHedefe {tl(cur - target)} kaldı" if target and cur > target else ""
+                parts.append(f"{p.get('kisa_ad') or p['ad']}{diff}\n" + "\n".join(lines) + left)
+            notify(cfg, f"🕘 Özet: {changed} üründe fiyat değişti" if changed else same,
+                   "\n\n".join(parts), oncelik=2)
 
 
 # ---------------------------------------------------------------- state göçü
@@ -1705,6 +1797,54 @@ def history_rows():
             pass
     _GECMIS.update(satirlar=out, anahtar=key)
     return out
+
+
+def check_times():
+    """Kendi kontrollerimizin zamanları (Cimri'den aktarılan geçmiş hariç), sıralı."""
+    return sorted({r[0] for r in history_rows() if r[4] != GECMIS_KAYNAK})
+
+
+def tracking_gaps(cfg, now=None, days=30):
+    """Son `days` günde takibin açık kaldığı oran ve kapalı kaldığı aralıklar (en yeni önce)."""
+    now = now or datetime.now()
+    times = check_times()
+    if not times:
+        return None
+    limit = timedelta(minutes=max(30, 3 * float(cfg.get("kontrol_araligi_dk") or 5)))
+    start = max(times[0], now - timedelta(days=days))
+    before = [t for t in times if t <= start][-1:]
+    pts = before + [t for t in times if start < t <= now] + [now]
+    gaps, closed = [], 0.0
+    for a, b in zip(pts, pts[1:]):
+        if b - a > limit:
+            closed += (b - max(a, start)).total_seconds()
+            gaps.append({"bas": a.strftime("%Y-%m-%d %H:%M"), "bit": None if b == now else b.strftime("%Y-%m-%d %H:%M"),
+                         "saat": round((b - a).total_seconds() / 3600, 1)})
+    total = (now - start).total_seconds()
+    return {"gun": max(1, round(total / 86400)), "yuzde": round(100 * (1 - closed / total)) if total > 0 else 100,
+            "kapali_saat": round(closed / 3600, 1), "aralar": sorted(gaps, key=lambda g: g["bas"], reverse=True)[:5]}
+
+
+def span_text(hours):
+    return f"{hours:.0f} saat" if hours < 48 else f"{hours / 24:.0f} gün"
+
+
+def resumed_notice(cfg, last_check, before):
+    """Uzun aradan sonraki ilk kontrol: ne kadar kapalı kaldığını ve bu arada fiyatların nereye gittiğini bildirir."""
+    hours = (datetime.now() - last_check).total_seconds() / 3600 if last_check else 0
+    if hours < 6:
+        return
+    after = load_json(STATE, {}).get("_urun") or {}
+    lines = []
+    for p in products(cfg):
+        old, new = (before.get(p["id"]) or {}).get("son"), (after.get(p["id"]) or {}).get("son")
+        if not p.get("aktif", True) or not old or not new:
+            continue
+        d = new - old
+        lines.append(f"{p.get('kisa_ad') or p['ad']}: {tl(new)} " + (
+            "(aynı)" if abs(d) < 1 else f"({tl(abs(d))} {'düştü' if d < 0 else 'arttı'})"))
+    notify(cfg, f"▶️ Takip yeniden başladı, {span_text(hours)} kapalıydı",
+           "\n".join(lines) or "Kontroller devam ediyor.", oncelik=3)
 
 
 def _history_alias(prods):
@@ -1988,6 +2128,20 @@ def delete_basket(cfg_raw, bid):
     save_json(CONFIG, cfg)
 
 
+STOK_TEKRAR_GUN = 3
+
+
+def stock_repeat(state, ev, now=None):
+    """Stoğu gidip gelen ilan: son 3 günde aynı ya da daha düşük fiyatla haber verildiyse True. Yeniyse kaydeder."""
+    now = now or datetime.now()
+    seen = state.setdefault("_stok_bildirim", {})
+    old = seen.get(ev["link"])
+    if old and ev["fiyat"] > old["fiyat"] - 1 and now - datetime.fromisoformat(old["t"]) < timedelta(days=STOK_TEKRAR_GUN):
+        return True
+    seen[ev["link"]] = {"t": now.isoformat(timespec="seconds"), "fiyat": ev["fiyat"]}
+    return False
+
+
 def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
     """En ucuzu bulur, geçmişe yazar, alarm bildirimlerini gönderir. Döner: (özet, renkli özet)."""
     per = state.setdefault("_urun", {})
@@ -2081,7 +2235,9 @@ def evaluate(cfg, state, p, offers, now, hist=None, back_in_stock=False):
         nfy(cfg, f"🟢 Yeniden satışta: {p['ad']}", f"{tl(o['fiyat'])} — {shop}\n{body}", o["link"], oncelik=4)
     else:
         for ev in [e for e in state.get("_stoga_girdi") or [] if e["urun"] == p["id"]]:
-            if ev["fiyat"] <= o["fiyat"] * 1.03 and not first_run:
+            if ev["fiyat"] <= o["fiyat"] * 1.03 and not first_run and stock_repeat(state, ev):
+                log(f"[{p['id']}] {ev['satici']} yine stokta ({tl(ev['fiyat'])}); yakında haber verildiği için bildirilmedi")
+            elif ev["fiyat"] <= o["fiyat"] * 1.03 and not first_run:
                 nfy(cfg, f"🟢 Stoğa girdi: {p['ad']} — {ev['satici']}",
                        f"{tl(ev['fiyat'])} (şu an en ucuz {tl(o['fiyat'])})", ev["link"], oncelik=4)
 
@@ -3000,6 +3156,18 @@ class TekKopya:
         self.f = None
 
 
+LOG_SINIR = 5_000_000
+
+
+def rotate_log():
+    """tracker.log 5 MB'ı geçince tracker.log.1 olur; böylece en fazla iki dosya durur."""
+    try:
+        if LOG.stat().st_size > LOG_SINIR:
+            os.replace(LOG, LOG.with_name(LOG.name + ".1"))
+    except OSError:
+        pass
+
+
 def run_loop(stop=None, wake=None, status=None):
     """Sürekli takip. stop: durdurma olayı, wake: beklemeyi kesip hemen kontrol ettirme olayı,
     status: panel için durum sözlüğü (güncellenir)."""
@@ -3017,13 +3185,21 @@ def run_loop(stop=None, wake=None, status=None):
     log(f"Sürekli takip başladı: {names} — bilgisayar uykuya geçmeyecek")
     status.update(calisiyor=True, hata_sayisi=0, son_hata="")
     fails = 0
+    last_check = (check_times() or [None])[-1]
+    before = load_json(STATE, {}).get("_urun") or {}
     try:
         while not stop.is_set():
             cfg = load_json(CONFIG, cfg)  # çalışırken config değişikliklerini al
             KONSOL_SADE = bool(cfg.get("konsol_sade", True))
             status.update(kontrol_ediliyor=True, sonraki=None, kontrol_baslangic=time.time())
+            rotate_log()
             try:
                 check_once(cfg)
+                if not stop.is_set():
+                    arm_silence_alarm(load_json(CONFIG, cfg))   # ayar tur sırasında değişmiş olabilir
+                if last_check:
+                    resumed_notice(cfg, last_check, before)
+                    last_check = None
                 if fails >= 3:
                     notify(cfg, "✅ Takip düzeldi", "Kontroller yeniden başarılı.", oncelik=3)
                 fails = 0
@@ -3054,6 +3230,11 @@ def run_loop(stop=None, wake=None, status=None):
         lock.birak()
         status.update(calisiyor=False, kontrol_ediliyor=False, sonraki=None)
         log("Takip durduruldu.")
+        if stop.is_set():   # bilerek durduruldu: hemen değil, bir gün sonra hatırlat
+            _NOBET["son"] = 0.0
+            cfg = load_json(CONFIG, cfg)
+            threading.Thread(target=arm_silence_alarm, args=(cfg,), name="nobet", daemon=False,   # panel kapanırken beklenir
+                             kwargs={"hours": 24 if silence_hours(cfg) else 0, "stopped": True, "timeout": 8}).start()
 
 
 def main():

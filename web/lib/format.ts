@@ -15,6 +15,8 @@ export function ago(sec: number) {
   return m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa ${m % 60} dk`;
 }
 
+export const span = (h: number) => (h < 1 ? `${Math.round(h * 60)} dakika` : h < 48 ? `${Math.round(h)} saat` : `${Math.round(h / 24)} gün`);
+
 /** "2026-12-09 14:53" -> "09.12 14:53" */
 export const day = (t?: string | null) => (t ? `${t.slice(8, 10)}.${t.slice(5, 7)} ${t.slice(11, 16)}`.trim() : "—");
 export const ms = (t: string) => new Date(t.replace(" ", "T")).getTime();

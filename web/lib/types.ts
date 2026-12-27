@@ -81,6 +81,9 @@ export interface Durum {
   log: string[];
   otobaslat: boolean;
   guncelleme?: boolean;
+  aciklik?: { gun: number; yuzde: number; kapali_saat: number; aralar: { bas: string; bit: string | null; saat: number }[] } | null;
+  /** Takip kaç saat susarsa telefona haber gider; 0 kapalı, null telefon bildirimi kurulu değil */
+  durma_uyarisi?: number | null;
   toplam_tasarruf: number;
   kaynak_durumu: {
     kaynaklar: { kaynak: string; son_basari?: string; son_sayi: number; bos_tur: number; durum: "iyi" | "uyari" | "hata" }[];

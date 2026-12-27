@@ -230,6 +230,8 @@ Konu adını kimseyle paylaşma; adı bilen herkes bildirimlerini görebilir.
 
 **Telefonda gece sessizliği:** Varsayılan olarak 23:00–08:00 arası acil olmayan bildirimler (📉 düşüş, 💳 kampanya, 🟢 stok, 🕘 özet) telefona sessiz gider. 🚨 hedef alarmı ve 💸 fiyat koruması yine sesli çalar. Saatleri panelin altındaki 🌙 satırından değiştirebilir, iki kutuyu boşaltıp kapatabilirsin (`bildirim.tel_sessiz_saatler`).
 
+**Takip durursa haber ver:** Bilgisayar kapalıyken program bildirim gönderemez. Bu yüzden çalışırken ntfy'ye ileri tarihli bir uyarı bırakır ve her yarım saatte bir erteler. Takip 6 saat susarsa (bilgisayar ya da panel kapandıysa) uyarıyı ntfy kendisi gönderir; gece sessizliğine denk gelirse sabaha kalır. Takibi panelden sen durdurduysan bir gün sonra hatırlatır. Ayarlar → Bildirimler'den kapatabilir, süreyi `bildirim.durma_uyarisi_saat` ile değiştirebilirsin (en çok 72, 0 kapatır). Sadece ntfy ile çalışır.
+
 ## Ne zaman bildirim gelir?
 
 - 🚨 En ucuz uygun teklif hedef fiyatın altına indiğinde. Ürün sayfası tarayıcıda otomatik açılır (`alarmda_linki_ac`).
@@ -237,7 +239,9 @@ Konu adını kimseyle paylaşma; adı bilen herkes bildirimlerini görebilir.
 - 💳 Yeni banka/kart kampanyası ya da faizsiz taksit çıkınca.
 - 📈 Apple Türkiye zam yapınca veya dolar 7 günde %3 yükselince. Bu sadece `apple_zam_alarmi` olan ürünler için geçerli.
 - ⚠️ Bir kaynak 3 tur okunamazsa.
-- 🕘 `ozet_saatleri` saatlerinde sessiz günlük özet.
+- 🟢 Tükenen ürün ya da ilan yeniden stoğa girince. Stoğu gidip gelen aynı ilan, fiyatı düşmedikçe 3 günde en çok bir kez bildirilir.
+- ▶️ Takip 6 saatten uzun kapalı kaldıktan sonra yeniden başlayınca: ne kadar kapalıydı, bu arada fiyatlar ne oldu.
+- 🕘 `ozet_saatleri` saatlerinde sessiz günlük özet: önceki özetten beri değişen fiyatlar ve hedefe kalan.
 
 ## Efektif fiyat
 
@@ -270,7 +274,7 @@ Bot kontrolleri aşılmaya çalışılmaz. Akakçe en fazla `akakce_min_dk` daki
 | `config.json` | Senin ayarların; git'e gitmez |
 | `state.json` | Görülen en düşük fiyatlar, öğrenilen mağaza linkleri; silinirse sıfırlanır |
 | `fiyat_gecmisi.csv` | Her turdaki en düşük fiyat; Excel'de açılır |
-| `tracker.log` | Ayrıntılı kayıt |
+| `tracker.log` | Ayrıntılı kayıt; 5 MB'ı geçince `tracker.log.1` olur, daha eskisi silinir |
 | `panel_erisim.json` | Telefondan erişim ayarı, PIN ve giriş oturumları; git'e gitmez |
 
 Takip çalışırken Windows uykuya geçmez; ekran kapanabilir. `baslat.bat`, program çökerse 30 saniye sonra yeniden başlatır.

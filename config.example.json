@@ -158,6 +158,8 @@
       "baslangic": "23:00",
       "bitis": "08:00"
     },
+    "durma_uyarisi_saat": 6,
+    "_durma_uyarisi_aciklama": "Takip bu kadar saat susarsa (bilgisayar kapandı, panel kapandı) ntfy telefona haber verir. 0: kapalı.",
     "_tel_sessiz_saatler_aciklama": "Bu saatlerde acil olmayan bildirimler (düşüş, kampanya, stok) telefona sessiz gider; hedef alarmı ve fiyat koruması yine çalar. Kapatmak için baslangic'i boş bırak.",
     "pc_sessiz_saatler": {
       "baslangic": "23:00",

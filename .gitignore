@@ -4,6 +4,7 @@ config.json.eski
 state.json
 *.tmp
 tracker.log
+tracker.log.*
 fiyat_gecmisi.csv
 *.bak
 *.bak[0-9]

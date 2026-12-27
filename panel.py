@@ -369,7 +369,33 @@ def telefon_bilgisi():
             "adres": f"http://{ip}:{ERISIM.port}/" if ip else None}
 
 
+_DURUM = {"anahtar": None, "veri": None}
+_DURUM_KILIT = threading.Lock()
+
+
+def _dosya_izi(f):
+    try:
+        st = f.stat()
+        return str(f), st.st_mtime_ns, st.st_size
+    except OSError:
+        return str(f), 0, 0
+
+
 def durum():
+    """Panelin 4 saniyede bir istediği veri. Geçmişten hesaplanan kısım dosyalar değişmedikçe (en çok bir dakika)
+    saklanır; aynı anda gelen istekler hesabı bir kez yaptırır."""
+    with _DURUM_KILIT:
+        key = tuple(map(_dosya_izi, (t.CONFIG, t.STATE, t.HISTORY, t.NOTIFS))) + (int(time.time() // 60),)
+        if _DURUM["anahtar"] != key:
+            _DURUM.update(veri=_urun_durumu(), anahtar=key)
+        veri = _DURUM["veri"]
+    s = dict(TAKIP.status)
+    s["calisiyor"] = TAKIP.calisiyor()
+    return {**veri, "takip": s, "simdi": time.time(), "log": log_tail(),
+            "guncelleme": guncelleme_var(), "otobaslat": autostart_get()}
+
+
+def _urun_durumu():
     cfg = t.load_json(t.CONFIG, {})
     prods = t.products(cfg)
     state = t.load_json(t.STATE, {})
@@ -414,11 +440,10 @@ def durum():
             "bekle": None if p.get("alindi") or st.get("son") is None else
             t.wait_advice(cfg, p, raw.get(p["id"]) or [], st["son"], st.get("analiz") or {}),
         })
-    s = dict(TAKIP.status)
-    s["calisiyor"] = TAKIP.calisiyor()
     saved = sum((u["alindi"] or {}).get("tasarruf", 0) for u in items if u["alindi"])
-    return {"takip": s, "simdi": time.time(), "urunler": items, "log": log_tail(),
-            "guncelleme": guncelleme_var(), "otobaslat": autostart_get(), "toplam_tasarruf": saved,
+    return {"urunler": items, "aciklik": t.tracking_gaps(cfg),
+            "durma_uyarisi": t.silence_hours(cfg) if (cfg.get("bildirim") or {}).get("ntfy_konu") else None,
+            "toplam_tasarruf": saved,
             "kaynak_durumu": t.source_status(state),
             "silinenler": [{"id": x.get("id"), "ad": x.get("ad"), "silinme": x.get("silinme")}
                            for x in reversed(cfg.get("silinenler") or [])],
@@ -664,6 +689,10 @@ class Handler(BaseHTTPRequestHandler):
                 t.mark_bought(cfg, d.get("id", ""), d.get("fiyat"))
             elif path == "/api/sessiz_saatler":
                 t.set_quiet_hours(cfg, d.get("baslangic"), d.get("bitis"))
+            elif path == "/api/durma_uyarisi":
+                t.set_silence_alarm(cfg, bool(d.get("acik")))
+                if d.get("acik") and TAKIP.calisiyor():
+                    TAKIP.simdi()
             elif path == "/api/urun/ice_aktar":
                 sonuc = t.import_products(cfg, d.get("veri"))
                 TAKIP.simdi()

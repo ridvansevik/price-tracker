@@ -56,7 +56,9 @@ export function PanelProvider({ children }: { children: React.ReactNode }) {
     timer.current = setTimeout(() => setToast(""), 3000);
   }, []);
 
+  const busy = useRef(false);
   const refresh = useCallback(async () => {
+    busy.current = true;
     try {
       const early = window.__durum;
       window.__durum = undefined;
@@ -67,6 +69,8 @@ export function PanelProvider({ children }: { children: React.ReactNode }) {
       startTransition(() => { setData(d); setOffline(false); });
     } catch {
       setOffline(true);
+    } finally {
+      busy.current = false;
     }
   }, []);
 
@@ -85,7 +89,7 @@ export function PanelProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     refresh();
-    const tick = () => document.visibilityState === "visible" && refresh();
+    const tick = () => document.visibilityState === "visible" && !busy.current && refresh();
     const h = setInterval(tick, 4000);
     document.addEventListener("visibilitychange", tick);
     return () => {

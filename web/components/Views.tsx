@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { day } from "@/lib/format";
+import { day, span } from "@/lib/format";
 import { usePanel } from "@/lib/panel";
 import { Move, Tile } from "./tiles";
 import { Button, Switch, btn, input } from "./ui";
@@ -105,6 +105,10 @@ export function SettingsView() {
             <button type="submit" className={btn("soft", "!min-h-12")}>Kaydet</button>
           </div>
         </form>
+        {d.durma_uyarisi != null && (
+          <Switch checked={d.durma_uyarisi > 0} label="Takip durursa haber ver" hint={`Bilgisayar kapansa bile ${d.durma_uyarisi || 6} saat sonra telefonuna mesaj gelir`}
+            onChange={(v) => act("/api/durma_uyarisi", { acik: v }, v ? "Takip durursa haber gelecek" : "Durma uyarısı kapatıldı")} />
+        )}
         <Button className="self-start" onClick={() => act("/api/test", {}, "Test bildirimi gönderildi")}>Test bildirimi gönder</Button>
       </Tile>
 
@@ -167,6 +171,17 @@ export function SettingsView() {
           <h2 className="text-lg font-semibold">Bilgisayar</h2>
           <Switch checked={d.otobaslat} label="Bilgisayar açılınca başlat" hint="Panel arka planda açılır"
             onChange={(v) => act("/api/otobaslat", { acik: v }, v ? "Takip bilgisayarla birlikte başlayacak" : "Otomatik başlatma kapatıldı")} />
+          {d.aciklik && (
+            <div>
+              <p className="font-medium">Son {d.aciklik.gun} günde takibin açık olduğu süre: %{d.aciklik.yuzde}</p>
+              {d.aciklik.aralar.length > 0 && <p className="mt-1 text-sm text-muted">Kapalıyken inen fiyatlar kaçar. Kapalı kaldığı son zamanlar:</p>}
+              <ul className="tnum mt-3 text-sm">{d.aciklik.aralar.map((g) => (
+                <li key={g.bas} className="flex justify-between gap-4 border-b border-line py-2 last:border-0">
+                  <span className="text-muted">{day(g.bas)} – {g.bit ? day(g.bit) : "şimdi"}</span><span>{span(g.saat)}</span>
+                </li>
+              ))}</ul>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="danger" className="-ml-5" onClick={() => setAsk({ title: "Panel ve takip kapansın mı?", body: "Yeniden açana kadar bildirim gelmez.", ok: "Kapat", danger: true, run: () => act("/api/kapat", {}, "Kapatılıyor") })}>Paneli ve takibi kapat</Button>
             <a href="/eski" className={btn("quiet")}>Eski panel</a>
